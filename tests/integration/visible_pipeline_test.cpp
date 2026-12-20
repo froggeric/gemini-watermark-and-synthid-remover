@@ -4,6 +4,7 @@
 #include "core/watermark_engine.hpp"
 #include "core/types.hpp"
 #include "core/blend_modes.hpp"
+#include "core/still_remove.hpp"
 #include "detection/still_geometry.hpp"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -383,4 +384,125 @@ TEST_CASE("Gemini 3.6 faint (896x1200) AUTO-geometry now resolves the hard fixtu
                                        WatermarkVariant::V2, /*enable_snap=*/true);
     CAPTURE(det.spatial_score, det.confidence);
     CHECK(det.spatial_score >= 0.0f);
+}
+
+// ---------------------------------------------------------------------------
+// Nano Banana 3 fixtures: ultra-wide 4096x1024 banner + single & multi-pass
+// 2720x1530 edits + single-pass non-regression on legacy/3.6/3.8 fixtures.
+// ---------------------------------------------------------------------------
+TEST_CASE("Nano Banana 3 ultra-wide (4096x1024) detects as V1 Large and removes in 1 pass",
+          "[integration][nanobanana3]") {
+    cv::Mat image = load_fixture("4096x1024_nanobanana3.png");
+    if (image.empty()) SKIP("4096x1024 Nano Banana 3 fixture not available");
+
+    WatermarkEngine engine;
+    StillRemoveOutcome r = remove_still(engine, image, {});
+    CAPTURE(r.variant, r.score, r.passes, r.effective_passes, r.residual_cleaned);
+    REQUIRE(r.outcome == StillOutcome::Removed);
+    CHECK(r.variant == "V1");
+    REQUIRE(r.bbox.has_value());
+    CHECK(r.bbox->x == 4096 - 64 - 96);
+    CHECK(r.bbox->y == 1024 - 64 - 96);
+    CHECK(r.bbox->width == 96);
+    CHECK(r.passes == 1);
+    CHECK_FALSE(r.residual_cleaned);
+
+    const SeamMetrics seam = measure_watermark_seam(
+        image, cv::Point(r.bbox->x, r.bbox->y), engine.get_alpha_map(WatermarkSize::Large));
+    CHECK(std::fabs(seam.g_dot) < 25.0);
+}
+
+TEST_CASE("Nano Banana 3 single-pass (2720x1530) removes in 1 pass without over-removal",
+          "[integration][nanobanana3]") {
+    cv::Mat image = load_fixture("2720\xe2\x80\x8a\xc3\x97\xe2\x80\x8a" "1530_nanobanana3.png");
+    if (image.empty()) SKIP("2720x1530 Nano Banana 3 single fixture not available");
+
+    WatermarkEngine engine;
+    StillRemoveOutcome r = remove_still(engine, image, {});
+    CAPTURE(r.variant, r.geometry_source, r.passes, r.effective_passes, r.residual_cleaned);
+    REQUIRE(r.outcome == StillOutcome::Removed);
+    CHECK(r.variant == "V2");
+    REQUIRE(r.bbox.has_value());
+    CHECK(r.bbox->width == 48);
+    CHECK(r.passes == 1);
+    CHECK(r.effective_passes == 1.0f);
+    CHECK_FALSE(r.residual_cleaned);
+
+    const SeamMetrics seam = measure_watermark_seam(
+        image, cv::Point(r.bbox->x, r.bbox->y), engine.get_v2_diamond_alpha_48_still());
+    CHECK(std::fabs(seam.g_dot) < 15.0);
+}
+
+TEST_CASE("Nano Banana 3 multi-pass 1 (2720x1530) runs 2+ passes with rollback and halo cleanup",
+          "[integration][nanobanana3][multipass]") {
+    cv::Mat image = load_fixture("2720\xe2\x80\x8a\xc3\x97\xe2\x80\x8a" "1530_nanobanana3-multipass1.png");
+    if (image.empty()) SKIP("2720x1530 Nano Banana 3 multipass1 fixture not available");
+
+    WatermarkEngine engine;
+    StillRemoveOutcome r = remove_still(engine, image, {});
+    CAPTURE(r.variant, r.geometry_source, r.passes, r.effective_passes,
+            r.rolled_back, r.residual_cleaned);
+    REQUIRE(r.outcome == StillOutcome::Removed);
+    CHECK(r.variant == "V2");
+    REQUIRE(r.bbox.has_value());
+    CHECK(r.bbox->width == 48);
+    CHECK(r.passes == 2);
+    CHECK(r.effective_passes >= 2.0f);
+    CHECK(r.rolled_back);
+    CHECK(r.residual_cleaned);
+
+    const SeamMetrics seam = measure_watermark_seam(
+        image, cv::Point(r.bbox->x, r.bbox->y), engine.get_v2_diamond_alpha_48_still());
+    CAPTURE(seam.g_dot, seam.g_abs);
+    CHECK(std::fabs(seam.g_dot) < 25.0);
+}
+
+TEST_CASE("Nano Banana 3 multi-pass 2 (2720x1530) snaps, runs multi-pass + fractional refinement + cleanup",
+          "[integration][nanobanana3][multipass]") {
+    cv::Mat image = load_fixture("2720\xe2\x80\x8a\xc3\x97\xe2\x80\x8a" "1530_nanobanana3-multipass2.png");
+    if (image.empty()) SKIP("2720x1530 Nano Banana 3 multipass2 fixture not available");
+
+    WatermarkEngine engine;
+    StillRemoveOutcome r = remove_still(engine, image, {});
+    CAPTURE(r.variant, r.geometry_source, r.passes, r.effective_passes,
+            r.rolled_back, r.residual_cleaned);
+    REQUIRE(r.outcome == StillOutcome::Removed);
+    CHECK(r.variant == "V2");
+    CHECK(r.geometry_source == "auto/snapped");
+    REQUIRE(r.bbox.has_value());
+    CHECK(r.bbox->width == 48);
+    CHECK(r.passes == 2);
+    CHECK(r.effective_passes > 2.0f);
+    CHECK(r.rolled_back);
+    CHECK(r.residual_cleaned);
+
+    const SeamMetrics seam = measure_watermark_seam(
+        image, cv::Point(r.bbox->x, r.bbox->y), engine.get_v2_diamond_alpha_48_still());
+    CAPTURE(seam.g_dot, seam.g_abs);
+    CHECK(std::fabs(seam.g_dot) < 25.0);
+}
+
+TEST_CASE("Existing single-pass fixtures do not trigger multi-pass or auto halo cleanup",
+          "[integration][multipass]") {
+    WatermarkEngine engine;
+    const char* fixtures[] = {
+        "2400x1792-test1-gemini.png",
+        "2400x1792-test2-gemini.png",
+        "896x1200-test3-gemini36.png",
+        "896x1200-test4-gemini36.png",
+        "1696x2528-gemini38-test1.png",
+    };
+    int checked = 0;
+    for (const char* name : fixtures) {
+        cv::Mat img = load_fixture(name);
+        if (img.empty()) continue;
+        ++checked;
+        StillRemoveOutcome r = remove_still(engine, img, {});
+        CAPTURE(name, r.variant, r.passes, r.effective_passes, r.residual_cleaned);
+        REQUIRE(r.outcome == StillOutcome::Removed);
+        CHECK(r.passes == 1);
+        CHECK(r.effective_passes == 1.0f);
+        CHECK_FALSE(r.residual_cleaned);
+    }
+    if (checked == 0) SKIP("No baseline fixtures available");
 }

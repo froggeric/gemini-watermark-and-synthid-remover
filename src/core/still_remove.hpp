@@ -35,6 +35,9 @@ struct StillRemoveOptions {
     float denoise_sigma = 50.0f;
     float denoise_strength_pct = 120.0f;
     int denoise_radius = 10;
+    bool auto_multipass = true;                     // detect & remove stacked/repeated marks
+    int max_passes = 5;                             // upper bound on integer passes
+    bool auto_residual_cleanup = true;              // clean boundary halo after multi-pass
 };
 
 enum class StillOutcome { Removed, NoWatermark, Failed };
@@ -47,7 +50,60 @@ struct StillRemoveOutcome {
     std::string geometry_source;          // rect|preset|auto/snapped|auto/raw|model; "" when force
     std::string variant;                  // "V1" | "V2"; "" when nothing ran
     std::string error;                    // non-empty iff Failed
+    int passes = 0;                       // integer passes applied (1 for standard, >=2 for multi-pass)
+    float effective_passes = 0.0f;        // effective k in alpha_k = 1 - (1 - alpha)^k (may be fractional)
+    bool rolled_back = false;             // true if a speculative next pass overshot and was rolled back
+    bool residual_cleaned = false;        // true if post-multipass residual artifact cleanup ran
 };
+
+// Pure seam / boundary metrics at a watermark position:
+//   g_dot > 0  => bright diamond boundary (under-removed)
+//   g_dot < 0  => dark diamond boundary (over-removed)
+//   g_abs      => unsigned boundary seam roughness (minimized at optimal removal)
+struct SeamMetrics {
+    double g_dot = 0.0;
+    double g_abs = 0.0;
+    float spatial_ncc = 0.0f;
+};
+
+struct MultiPassConfig {
+    bool enabled = true;
+    int max_passes = 5;
+    bool cleanup_residual = true;
+};
+
+struct MultiPassOutcome {
+    int passes = 1;
+    float effective_passes = 1.0f;
+    bool rolled_back = false;
+    bool residual_cleaned = false;
+    SeamMetrics before;
+    SeamMetrics after;
+};
+
+// Measure directional gradient seam roughness along the alpha contour at `pos`.
+SeamMetrics measure_watermark_seam(const cv::Mat& image, cv::Point pos,
+                                   const cv::Mat& alpha);
+
+// Effective composite alpha for k stacked applications: 1 - (1 - alpha)^k.
+cv::Mat compose_multipass_alpha(const cv::Mat& alpha, float k);
+
+// Remove a watermark at `pos` with automated multi-pass detection, rollback of
+// overshooting passes, fractional refinement for diffusion-re-encoded stacked
+// marks, and feathered boundary-halo cleanup when residual artifacts remain.
+// Operates IN PLACE on `image` (single-pass clean removals are untouched).
+MultiPassOutcome remove_still_multipass(cv::Mat& image, cv::Point pos,
+                                        const cv::Mat& alpha,
+                                        const MultiPassConfig& cfg = {});
+
+// V1 still-image detection with ultra-wide / ultra-tall banner support: tries
+// the default size first, and when `force_size` is unset on a banner where one
+// dimension > 1024 and the other <= 1024 (e.g. 4096x1024), also probes V1 Large
+// (96px @ margin 64,64). Shared by remove_still() and `wmr detect`.
+DetectionResult detect_v1_still(const WatermarkEngine& engine,
+                                const cv::Mat& image,
+                                std::optional<WatermarkSize> force_size,
+                                bool enable_snap = false);
 
 // Detect + remove IN PLACE (the engine convention: cv::Mat& like every
 // remover). The caller clones the original first if it needs the pre-removal

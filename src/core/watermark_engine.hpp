@@ -67,6 +67,13 @@ public:
                                      const DetectionResult& detection,
                                      const cv::Mat* custom_alpha = nullptr);
 
+    // Residual cleanup only (AI denoise or software inpaint) — caller already
+    // ran reverse-alpha-blend (single or multi-pass).
+    void cleanup_detected_residual(cv::Mat& image,
+                                   const DetectionResult& detection,
+                                   const InpaintConfig& cfg,
+                                   const cv::Mat* custom_alpha = nullptr);
+
     // Variant-aware still-image detection. The 6-arg form resolves the profile
     // (default V2 when V2 assets are loaded, else V1). The inline 4-arg overload
     // preserves legacy V1 behavior for existing callers (video path, tests).

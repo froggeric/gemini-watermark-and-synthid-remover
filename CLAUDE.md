@@ -224,12 +224,42 @@ for the single-image reality. Pure unit `src/detection/still_geometry.{hpp,cpp}`
   `detect_watermark` and the remover, so a 48px detection removes with the 48px alpha
   (and a `--rect`/`--geo-preset` override too, not the default 36px).
 - **Calibrated preset table** `kStillPresets[]`: `gemini36-portrait` (short side
-  800-1000, 48px @ margin (96,96)), `gemini36-large` (1600-1900, 48px @ (96,96) —
-  the 2400x1792/paintings class), `gemini38-2k-portrait` (1600-1800, 96px @
-  (192,192); 48 vs 96 disambiguated at the snap by template size).
-  `kStillPresetNames[]` drives the `--geo-preset`
+  800-1050, 48px @ margin (96,96)), `gemini36-large` (1440-1900, 48px @ (96,96) —
+  covers 1440p, Nano Banana 3 16:9 `2720x1530`, and `2400x1792` paintings),
+  `gemini38-2k-portrait` (1600-1800, 96px @ (192,192); 48 vs 96 disambiguated at
+  the snap by template size). `kStillPresetNames[]` drives the `--geo-preset`
   IsMember validator (help lists names, unknown rejected). The model is the fallback
   for uncalibrated resolutions.
+- **Nano Banana 3 ultra-wide & multi-pass support (1.18.0):**
+  - **Ultra-wide banners (`4096x1024_nanobanana3.png`):** Nano Banana 3 stamps the
+    exact V1 Large 96px diamond (`alpha=0.50`) at margin `(64,64)` even when
+    `height == 1024` (where `get_watermark_size` returns `Small`). `detect_v1_still`
+    (shared by `remove_still` and `wmr detect`) probes `V1 Large` whenever
+    `force_size` is unset, default size is `Small`, `max(W,H) > 1024`, and
+    `min(W,H) >= 256`. `WatermarkEngine::detect_watermark` honors `force_size` when
+    computing default positions, and `resolve_still_geometry` scopes its raw-96px
+    discard to hits within L1 <= 60px of V1's `(64,64)` slot so V1 keeps handling
+    `(64,64)` while off-slot raw 96px V2 hits can still resolve.
+  - **Automated multi-pass + rollback + halo cleanup (`remove_still_multipass` in
+    `src/core/still_remove.{hpp,cpp}`):** multi-edit Nano Banana 3 outputs can stack
+    a crisp top `v2_48` mark over diffusion-re-encoded previous mark(s) (measured
+    effective opacity ~2.15x on `multipass1`, ~2.30x on `multipass2`, with a 1-2px
+    softened boundary edge). After pass 1, `measure_watermark_seam` evaluates
+    directional contour gradient `g_dot` (signed) and `g_abs` (unsigned) on a local
+    padded ROI (never cloning the full image). Speculative passes use exact float
+    composite `compose_multipass_alpha(alpha, k) = 1 - (1 - alpha)^k` and roll back
+    if `g_abs` does not drop by >=15% or `g_dot` flips deeply negative. On a
+    positive->negative rollback straddle, a fractional `k` sweep zeroes the interior
+    lift without over-darkening (`g_dot >= -5.0`), followed (when `effective_passes
+    > 1.05` and `--denoise off`) by feathered narrow-ring edge cleanup
+    (`inpaint_diamond_edges`, `ring_radius=2, residual_thresh=8.0, feather=true`,
+    guarded by `m_clean.g_abs <= m_cur.g_abs * 1.02`). Clean single-pass images
+    stay 100% untouched (verified on all 5 legacy/3.6/3.8 fixtures + `nb3_single` +
+    `nb3_ultrawide`).
+  - **Fixtures:** `test-images/4096x1024_nanobanana3.png` (ultra-wide V1 Large),
+    `test-images/2720 × 1530_nanobanana3.png` (single-pass V2 48px),
+    `...-multipass1.png` (~2.15x stacked), `...-multipass2.png` (~2.30x stacked on
+    busy gold rim; requires `gemini36-large` snap).
 - **Still-path fixtures:** `test-images/896x1200-test4-gemini36.png` = clear mark on
   near-uniform black (the `v2_diamond_48_still` capture source); `...-test3-...` = faint
   mark on a busy poster (the historic hard case; auto-detects since the

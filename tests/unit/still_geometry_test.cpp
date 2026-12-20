@@ -371,3 +371,39 @@ TEST_CASE("still_geometry: resolve_still_geometry precedence + matched alpha siz
     CHECK(r4.template_index == 1);   // 48px
     CHECK(r4.pos.logo_size == 48);
 }
+
+TEST_CASE("still_geometry: Nano Banana 3 16:9 (2720x1530) snaps to gemini36-large",
+          "[still_geometry]") {
+    const int W = 2720, H = 1530;
+    const cv::Rect rect(W - 96 - 48, H - 96 - 48, 48, 48);
+    auto snap = snap_still_to_known(rect, W, H);
+    REQUIRE(snap.has_value());
+    CHECK(snap->name == std::string("gemini36-large"));
+    CHECK(snap->margin_right == 96);
+    CHECK(snap->margin_bottom == 96);
+    CHECK(snap->logo_size == 48);
+}
+
+TEST_CASE("still_geometry: off-V1-slot raw 96px hit on ultra-wide resolves as auto/raw",
+          "[still_geometry]") {
+    WatermarkEngine engine;
+    const cv::Mat a96 = engine.get_v2_diamond_alpha_large();
+    const int W = 4096, H = 1024;
+    // Stamp a V2 96px mark at margin (192,192) — far from V1's (64,64) slot.
+    const cv::Point pos(W - 192 - 96, H - 192 - 96);
+    cv::Mat frame = textured(W, H, cv::Scalar(70, 90, 110));
+    add_watermark_alpha_blend(frame, a96, pos, 255.0f);
+
+    StillGeometryOverride o;
+    auto r = engine.resolve_still_geometry(frame, WatermarkVariant::V2,
+                                           WatermarkSize::Small, o);
+    CAPTURE(r.source, r.score);
+    REQUIRE(r.pos.has_value());
+    CHECK(r.trusted);
+    CHECK(r.source == std::string("auto/raw"));
+    CHECK(r.pos->logo_size == 96);
+    CHECK(std::abs(r.pos->margin_right - 192) <= 3);
+    CHECK(std::abs(r.pos->margin_bottom - 192) <= 3);
+    REQUIRE(r.alpha != nullptr);
+    CHECK(r.alpha->cols == 96);
+}

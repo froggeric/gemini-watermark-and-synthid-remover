@@ -180,8 +180,25 @@ DetectionResult WatermarkEngine::detect_watermark(
         get_watermark_size(image.cols, image.rows));
 
     // Resolve position from the variant unless the caller forced one (video).
-    WatermarkPosition pos_cfg = force_position.value_or(
-        get_watermark_config(image.cols, image.rows, variant));
+    // When force_size is explicitly provided (e.g. ultra-wide V1 Large probe or
+    // --force-large), derive the position config for that forced size rather
+    // than letting get_watermark_config fall back to the other size's margins.
+    WatermarkPosition pos_cfg;
+    if (force_position.has_value()) {
+        pos_cfg = *force_position;
+    } else if (force_size.has_value()) {
+        if (variant == WatermarkVariant::V1) {
+            pos_cfg = (*force_size == WatermarkSize::Large)
+                          ? WatermarkPosition{64, 64, 96}
+                          : WatermarkPosition{32, 32, 48};
+        } else {
+            pos_cfg = (*force_size == WatermarkSize::Large)
+                          ? WatermarkPosition{192, 192, 96}
+                          : v2_small_config_from_dims(image.cols, image.rows);
+        }
+    } else {
+        pos_cfg = get_watermark_config(image.cols, image.rows, variant);
+    }
 
     // Select alpha: caller-supplied custom_alpha wins; else V1 or V2 map.
     const cv::Mat* alpha = custom_alpha;
@@ -271,18 +288,24 @@ WatermarkEngine::StillResolveResult WatermarkEngine::resolve_still_geometry(
     spdlog::debug("Still geometry: source={}, score={:.2f}, margin=({},{}) logo_size={}",
                   r.source, r.score, r.pos.margin_right, r.pos.margin_bottom, r.pos.logo_size);
     if (r.source == "model") return {std::nullopt, nullptr, /*trusted=*/false, "model", 0.0f};
-    // A 96px hit is trusted ONLY when it snapped to a preset. The 96px template also
-    // matches the legacy V1 mark (96px @ margin 64,64, seen at 0.99 NCC on the Gemini
-    // 3.1 Pro fixtures), whose removal belongs to the V1 path with the V1 alpha — an
-    // auto/raw 96px override here would highjack it with the V2 alpha. Discard raw
-    // 96px hits: the V1 image falls back to model -> V1 exactly as before, and a
-    // genuine 96px mark at an off-preset resolution still has the model position.
+    // A raw (unsnapped) 96px hit near the legacy V1-large slot (margin 64,64)
+    // is discarded: the 96px V2 template also matches the legacy V1 mark (0.99
+    // NCC on the Gemini 3.1 Pro fixtures and 0.79 on 4096x1024 ultra-wide
+    // Nano Banana 3 banners), whose removal belongs to the V1 path with the V1
+    // alpha (0.50, not V2's 0.30). Discard raw 96px hits near (64,64) so V1
+    // handles them cleanly; a high-confidence 96px hit far from (64,64) (e.g.
+    // an off-tier V2 96px at (192,192)) can stand as auto/raw.
     if (r.template_index >= 0 &&
         r.template_index < static_cast<int>(templates.size()) &&
         templates[r.template_index].cols > 48 && r.source == "auto/raw") {
-        spdlog::debug("Still geometry: discarding raw 96px hit (V1-mark lookalike; "
-                      "only a snapped 96px preset is trusted)");
-        return {std::nullopt, nullptr, /*trusted=*/false, "model", 0.0f};
+        const int v1_l1 = std::abs(r.pos.margin_right - 64) +
+                          std::abs(r.pos.margin_bottom - 64);
+        if (v1_l1 <= 60) {
+            spdlog::debug("Still geometry: discarding raw 96px hit near V1 slot "
+                          "margin=({},{}) (V1-mark lookalike; V1 path handles it)",
+                          r.pos.margin_right, r.pos.margin_bottom);
+            return {std::nullopt, nullptr, /*trusted=*/false, "model", 0.0f};
+        }
     }
     return {r.pos, alpha_for_logo(r.pos.logo_size), /*trusted=*/true,
             r.source.c_str(), r.score};
@@ -375,6 +398,20 @@ bool WatermarkEngine::remove_watermark_detected(
 
     remove_watermark_alpha_blend(image, alpha_map, pos, logo_value_);
 
+    cleanup_detected_residual(image, detection, cfg, custom_alpha);
+    return true;
+}
+
+void WatermarkEngine::cleanup_detected_residual(
+    cv::Mat& image,
+    const DetectionResult& detection,
+    const InpaintConfig& cfg,
+    const cv::Mat* custom_alpha)
+{
+    if (image.empty()) return;
+
+    const cv::Mat& alpha_map = custom_alpha ? *custom_alpha : get_alpha_map(detection.size);
+
     // Residual cleanup. "--denoise off" is represented as the (non-AI) caller
     // skipping this call entirely; the engine never sees an "off" method here.
 #ifdef WMR_AI_DENOISE
@@ -384,17 +421,16 @@ bool WatermarkEngine::remove_watermark_detected(
         if (d.is_ready()) {
             d.denoise(image, detection.region, alpha_map,
                       cfg.sigma, cfg.strength, cfg.padding);
-            return true;  // AI did the cleanup; skip software inpaint
+            return;  // AI did the cleanup; skip software inpaint
         }
         spdlog::warn("AI denoise unavailable - falling back to Gaussian");
         InpaintConfig fallback = cfg;
         fallback.method = InpaintMethod::Gaussian;
         inpaint_residual(image, detection.region, fallback, custom_alpha);
-        return true;
+        return;
     }
 #endif
     inpaint_residual(image, detection.region, cfg, custom_alpha);
-    return true;
 }
 
 void WatermarkEngine::remove_watermark_alpha_only(

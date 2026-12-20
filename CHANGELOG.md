@@ -10,6 +10,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Nothing yet.
 
+## [1.18.0] - 2026-12-20
+
+### Added
+
+- **Automated multi-pass still-image removal with overshoot rollback and residual halo cleanup** (`remove_still_multipass` in `src/core/still_remove.{hpp,cpp}`): handles stacked/repeated visible watermarks produced by multi-edit workflows (such as Nano Banana 3 feeding a watermarked image back into subsequent edits). After pass 1, wmr measures directional gradient alignment (`g_dot`) and unsigned seam roughness (`g_abs`) along the diamond contour on a local padded ROI, speculatively evaluates subsequent passes using exact float-composed alpha (`1 - (1 - alpha)^k`, avoiding compounded 8-bit rounding error), and automatically rolls back any pass that overshoots or fails to reduce seam roughness. When a positive-to-negative straddle is detected after rollback (common when an underlying mark passed through diffusion/VAE re-encoding and has non-integer effective opacity, e.g. ~2.15x–2.30x), wmr refines the fractional pass strength without over-darkening the interior, then runs a feathered narrow-ring boundary-halo cleanup (`inpaint_diamond_edges` with `feather = true`, `ring_radius = 2`, `residual_thresh = 8`) when residual contour artifacts remain. Single-pass removals remain byte-for-byte untouched.
+- **Ultra-wide / ultra-tall banner detection** (`detect_v1_still`): banners where one side exceeds 1024px and the other is <= 1024px (e.g. `4096x1024` Nano Banana 3 exports carrying a 96x96 V1 Large diamond at margin `(64,64)`) are now automatically detected and removed across `wmr remove`, `wmr detect`, batch mode, and the Web GUI. Off-slot high-confidence raw 96px V2 marks (far from V1's `(64,64)` margin) are also accepted by `resolve_still_geometry`.
+- **Expanded still-image preset tiers for Nano Banana 3 16:9 / 1440p outputs:** `gemini36-large` now covers short sides `1440–1900` (including `2720x1530` and `2560x1440`) and `gemini36-portrait` covers `800–1050`.
+
+### Fixed
+
+- `WatermarkEngine::detect_watermark` now honors an explicit `force_size` when computing the default watermark position config (previously it always fell back to `get_watermark_config(W, H, variant)`, misplacing forced-Large probes on images with a side <= 1024).
+
 ## [1.17.1] - 2026-09-25
 
 ### Added

@@ -115,8 +115,13 @@ static int process_detect(const CliOptions& opts) {
             const bool explicit_ov = gov.rect.has_value() || gov.preset.has_value();
             const bool snap = !explicit_ov && (
                 fp.has_value() || (is_v2 && sz == WatermarkSize::Small));
-            auto result = engine.detect_watermark(image, std::nullopt, fp,
-                                                  alpha_ov, v, snap);
+            DetectionResult result;
+            if (!is_v2 && !fp.has_value() && !alpha_ov) {
+                result = detect_v1_still(engine, image, sro.force_size, snap);
+            } else {
+                result = engine.detect_watermark(image, std::nullopt, fp,
+                                                 alpha_ov, v, snap);
+            }
             const char* tag = (v == WatermarkVariant::V1) ? "[VISIBLE V1]" : "[VISIBLE V2]";
             if (result.detected) {
                 spdlog::info("{} DETECTED (confidence: {:.1f}%)", tag,

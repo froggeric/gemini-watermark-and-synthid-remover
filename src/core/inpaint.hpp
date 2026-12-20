@@ -63,6 +63,7 @@ struct EdgeCleanupConfig {
     double residual_thresh = 14.0; // gate: repair edge px where max-ch |cur-ref| > this (0..255)
     int inpaint_radius = 3;       // cv::inpaint neighbourhood
     float strength = 1.0f;        // blend weight at gated pixels (1.0 = full replace)
+    bool feather = false;         // gently feather the gated blend mask inside the ring
 };
 void inpaint_diamond_edges(
     cv::Mat& image,

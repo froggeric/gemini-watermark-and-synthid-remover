@@ -197,6 +197,12 @@ void inpaint_diamond_edges(
 
     cv::Mat w;
     gate.convertTo(w, CV_32F, static_cast<double>(config.strength) / 255.0);
+    if (config.feather) {
+        cv::GaussianBlur(w, w, cv::Size(3, 3), 0.7);
+        cv::Mat mask_f;
+        mask.convertTo(mask_f, CV_32F, static_cast<double>(config.strength) / 255.0);
+        cv::min(w, mask_f, w);
+    }
     cv::Mat w3;
     cv::merge(std::vector<cv::Mat>{w, w, w}, w3);
     cv::Mat one_minus_w = cv::Scalar(1.0, 1.0, 1.0) - w3;
