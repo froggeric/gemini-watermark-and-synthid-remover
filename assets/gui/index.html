@@ -11,23 +11,26 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><img class="mark" src="favicon-96.png" width="22" height="22" alt="">
-  <h1>wmr</h1><span id="version" class="muted"></span>
-  <button id="quit" title="Stop the wmr process">Quit wmr</button></header>
+<header>
+  <img class="mark" src="favicon-96.png" width="22" height="22" alt="">
+  <h1>wmr</h1>
+  <span id="version" class="muted"></span>
+  <button id="quit" type="button" title="Stop the wmr process">Quit wmr</button>
+</header>
 <div id="updateNotice" hidden>
   <p>wmr <span id="updateLatest"></span> is available.
   <a id="updateLink" target="_blank" rel="noreferrer">Release page</a></p>
 </div>
-<div id="offline" hidden>
+<div id="offline" role="alert" hidden>
   <p id="offlineText">wmr has stopped or was restarted; this page can no longer reach it and
   previous results are gone. Restart wmr and open the new URL it prints.</p>
 </div>
 <main>
-  <section id="drop" tabindex="0">
-    <p>Drop images here, or <button id="browse">Browse</button></p>
+  <section id="drop">
+    <p>Drop, paste, or <button id="browse" type="button" class="primary">Browse</button> images</p>
     <p class="muted">PNG, JPEG, or WebP. Multiple files are processed in order.</p>
     <p id="dropStatus" class="muted" hidden></p>
-    <p id="dropMsg" class="err" hidden></p>
+    <p id="dropMsg" class="err" role="alert" hidden></p>
     <input id="file" type="file" multiple accept=".png,.jpg,.jpeg,.webp" hidden>
   </section>
   <details id="advanced">
@@ -35,40 +38,52 @@
     <fieldset id="markmode">
       <legend>Which watermark are you removing?</legend>
       <p class="muted hint">Change this only if a watermark was not found or was not fully removed.</p>
-      <label class="markopt"><input type="radio" name="markmode" value="auto" checked>
-        <strong>Find it automatically</strong> <span class="pill">Recommended</span>
+      <label class="markopt">
+        <input type="radio" name="markmode" value="auto" checked>
+        <span class="opt-title"><strong>Find it automatically</strong> <span class="pill">Recommended</span></span>
         <span class="help">Searches each image and erases the mark it finds. Works for nearly all images.</span>
       </label>
-      <label class="markopt"><input type="radio" name="markmode" value="usual">
-        <strong>The usual spot (skip the search)</strong>
+      <label class="markopt">
+        <input type="radio" name="markmode" value="usual">
+        <span class="opt-title"><strong>The usual spot (skip the search)</strong></span>
         <span class="help">Skips the search and erases the current watermark where Gemini normally places it for an image this size. Try this when you can see a mark that keeps being missed.</span>
       </label>
-      <label class="markopt"><input type="radio" name="markmode" value="small" data-preset="gemini36-portrait">
-        <strong>Small diamond, close to the corner</strong>
-        <svg class="glyph" role="img" width="48" height="48" viewBox="0 0 48 48" aria-label="48 pixel diamond"><path d="M24 2 L46 24 L24 46 L2 24 Z"/></svg>
+      <label class="markopt">
+        <input type="radio" name="markmode" value="small" data-preset="gemini36-portrait">
+        <span class="opt-title"><strong>Small diamond, close to the corner</strong></span>
         <span class="help">For current Gemini images where searching struggles: erases a small diamond about 96 pixels from the bottom-right corner.</span>
+        <svg class="glyph" aria-hidden="true" width="26" height="26" viewBox="0 0 48 48"><path d="M24 2 L46 24 L24 46 L2 24 Z"/></svg>
       </label>
-      <label class="markopt"><input type="radio" name="markmode" value="large" data-preset="gemini38-2k-portrait">
-        <strong>Large diamond, further from the corner</strong>
-        <svg class="glyph" role="img" width="96" height="96" viewBox="0 0 96 96" aria-label="96 pixel diamond"><path d="M48 4 L92 48 L48 92 L4 48 Z"/></svg>
+      <label class="markopt">
+        <input type="radio" name="markmode" value="large" data-preset="gemini38-2k-portrait">
+        <span class="opt-title"><strong>Large diamond, further from the corner</strong></span>
         <span class="help">For high-resolution Gemini 3.8 images: erases a large diamond about 192 pixels from the bottom-right corner.</span>
+        <svg class="glyph" aria-hidden="true" width="40" height="40" viewBox="0 0 96 96"><path d="M48 4 L92 48 L48 92 L4 48 Z"/></svg>
       </label>
-      <label class="markopt"><input type="radio" name="markmode" value="older">
-        <strong>Older watermark (before Gemini 3.5)</strong>
+      <label class="markopt">
+        <input type="radio" name="markmode" value="older">
+        <span class="opt-title"><strong>Older watermark (before Gemini 3.5)</strong></span>
         <span class="help">For images made with older Gemini versions, which use a different mark in a fixed spot near the corner.</span>
       </label>
     </fieldset>
     <hr class="adv-divider">
-    <label>Residual cleanup <select id="denoise">
-      <option value="off">off (exact reversal)</option>
-      <option value="soft">soft</option><option value="ns">ns</option>
-      <option value="telea">telea</option><option value="ai" hidden>ai</option>
-    </select></label>
+    <div class="field-row">
+      <label for="denoise">Residual cleanup</label>
+      <select id="denoise" aria-describedby="denoiseHint">
+        <option value="off">off (exact reversal)</option>
+        <option value="soft">soft</option>
+        <option value="ns">ns</option>
+        <option value="telea">telea</option>
+        <option value="ai" hidden>ai</option>
+      </select>
+    </div>
     <p id="denoiseHint" class="muted hint"></p>
-    <label><input type="checkbox" id="keepprov"> Keep provenance metadata</label>
+    <label class="check-label" for="keepprov">
+      <input type="checkbox" id="keepprov"> Keep provenance metadata
+    </label>
   </details>
   <div id="jobs"></div>
-  <button id="showHidden" hidden>Show hidden</button>
+  <button id="showHidden" type="button" hidden>Show hidden</button>
 </main>
 <footer class="muted">
   <div title="~/.cache/wmr/gui (permissions 0700)">Files are kept temporarily on this
@@ -79,49 +94,129 @@
      target="_blank" rel="noreferrer">source &amp; releases</a></div>
 </footer>
 <div id="announcer" class="sr-only" aria-live="polite"></div>
-<dialog id="compare">
-  <div class="cmp"><img id="cmpA" alt="original"><div id="cmpBox" hidden></div>
-    <div id="cmpBwrap"><img id="cmpB" alt="cleaned"><span class="chip">Cleaned</span></div>
-    <span class="chip orig">Original</span></div>
-  <input id="cmpSlider" type="range" min="0" max="100" value="50"
-         aria-label="Reveal cleaned versus original">
-  <label><input type="checkbox" id="cmpShowBox" checked> Show mark region</label>
-  <label><input type="checkbox" id="cmpZoom"> Zoom to mark</label>
-  <button id="cmpClose">Close</button>
+
+<dialog id="compare" closedby="any" aria-labelledby="cmpTitle">
+  <div class="dlg-head">
+    <h1 id="cmpTitle"></h1>
+    <form method="dialog" class="dlg-close-form"><button id="cmpClose" type="submit" aria-label="Close comparison">Close</button></form>
+  </div>
+  <div class="cmp-stage-wrap">
+    <span class="chip cmp-chip-cleaned" id="cmpChipCleaned" aria-hidden="true" hidden>Cleaned</span>
+    <span class="chip orig cmp-chip-orig" id="cmpChipOrig" aria-hidden="true" hidden>Original</span>
+    <div class="cmp-stage" id="cmpStage">
+      <div class="cmp loading" id="cmpStack">
+        <img id="cmpA" alt="original">
+        <div id="cmpBox" hidden></div>
+        <div id="cmpBwrap"><img id="cmpB" alt="cleaned"></div>
+        <div id="cmpLine" aria-hidden="true" hidden></div>
+      </div>
+    </div>
+  </div>
+  <div class="cmp-controls">
+    <input id="cmpSlider" type="range" min="0" max="1000" value="500"
+           aria-label="Reveal cleaned versus original">
+    <div class="cmp-bar">
+      <label class="check-label" for="cmpShowBox"><input type="checkbox" id="cmpShowBox" checked> Show mark region</label>
+      <label class="check-label" for="cmpZoom"><input type="checkbox" id="cmpZoom"> Zoom to mark</label>
+      <span class="cmp-spacer"></span>
+      <button id="cmpPeek" type="button" aria-pressed="false">Hold to peek Original</button>
+      <button id="cmpRetry" type="button" hidden>Retry…</button>
+    </div>
+  </div>
 </dialog>
-<dialog id="manual">
-  <h2 id="manualTitle"></h2>
-  <p class="muted">No watermark was found in this file. If you can spot a diamond-shaped
+
+<dialog id="manual" closedby="any" aria-labelledby="manualTitle">
+  <div class="dlg-head">
+    <h1 id="manualTitle"></h1>
+    <form method="dialog" class="dlg-close-form"><button id="mClose" type="submit" aria-label="Close retry dialog">Close</button></form>
+  </div>
+  <p id="manualIntro" class="muted">No watermark was found in this file. If you can spot a diamond-shaped
   mark in the bottom-right corner, say which it looks like and we will try again.
   The dashed outline shows where your choice will erase.</p>
-  <p class="muted">Automatic search was already tried.</p>
-  <div id="rImgWrap"><img id="rImg" alt="original"><svg id="rOvl" viewBox="0 0 100 100"
-    preserveAspectRatio="none" role="img" aria-label="where the chosen mark will be erased" hidden><path d="M50 3 L97 50 L50 97 L3 50 Z"/></svg></div>
+  <p id="manualSub" class="muted">Automatic search was already tried.</p>
+  <div id="rStage" class="r-stage">
+    <div id="rImgWrap"><img id="rImg" alt="original"><svg id="rOvl" viewBox="0 0 100 100"
+      preserveAspectRatio="none" role="img" aria-label="where the chosen mark will be erased" hidden>
+      <rect class="ovl-box" x="0.5" y="0.5" width="99" height="99"/>
+      <path d="M50 1 L99 50 L50 99 L1 50 Z"/>
+    </svg></div>
+  </div>
+  <div class="r-zoom-bar">
+    <button id="rZoomOut" type="button" aria-label="Zoom out preview">−</button>
+    <span id="rZoomLabel" class="muted r-zoom-label">Fit</span>
+    <button id="rZoomIn" type="button" aria-label="Zoom in preview">+</button>
+    <button id="rZoomFit" type="button">Fit</button>
+    <button id="rZoomSpot" type="button">Zoom to spot</button>
+  </div>
   <fieldset id="rmarkmode">
-      <legend class="sr-only">Which mark does it look like?</legend>
-      <label class="markopt"><input type="radio" name="rmarkmode" value="usual" checked>
-        <strong>The usual spot (skip the search)</strong>
-        <span class="help">Skips the search and erases the current watermark where Gemini normally places it for an image this size.</span>
-      </label>
-      <label class="markopt"><input type="radio" name="rmarkmode" value="small" data-preset="gemini36-portrait">
-        <strong>Small diamond, close to the corner</strong>
-        <svg class="glyph" role="img" width="48" height="48" viewBox="0 0 48 48" aria-label="48 pixel diamond"><path d="M24 2 L46 24 L24 46 L2 24 Z"/></svg>
-        <span class="help">Erases a small diamond about 96 pixels from the bottom-right corner.</span>
-      </label>
-      <label class="markopt"><input type="radio" name="rmarkmode" value="large" data-preset="gemini38-2k-portrait">
-        <strong>Large diamond, further from the corner</strong>
-        <svg class="glyph" role="img" width="96" height="96" viewBox="0 0 96 96" aria-label="96 pixel diamond"><path d="M48 4 L92 48 L48 92 L4 48 Z"/></svg>
-        <span class="help">For high-resolution Gemini 3.8 images: erases a large diamond about 192 pixels from the bottom-right corner.</span>
-      </label>
-      <label class="markopt"><input type="radio" name="rmarkmode" value="older">
-        <strong>Older watermark (before Gemini 3.5)</strong>
-        <span class="help">For images made with older Gemini versions, which use a different mark in a fixed spot near the corner.</span>
-      </label>
+    <legend class="sr-only">Which mark does it look like?</legend>
+    <label class="markopt">
+      <input type="radio" name="rmarkmode" value="usual" checked>
+      <span class="opt-title"><strong>The usual spot (skip the search)</strong></span>
+      <span class="help">Skips the search and erases the current watermark where Gemini normally places it for an image this size.</span>
+    </label>
+    <label class="markopt">
+      <input type="radio" name="rmarkmode" value="small" data-preset="gemini36-portrait">
+      <span class="opt-title"><strong>Small diamond, close to the corner</strong></span>
+      <span class="help">Erases a small diamond about 96 pixels from the bottom-right corner.</span>
+      <svg class="glyph" aria-hidden="true" width="26" height="26" viewBox="0 0 48 48"><path d="M24 2 L46 24 L24 46 L2 24 Z"/></svg>
+    </label>
+    <label class="markopt">
+      <input type="radio" name="rmarkmode" value="large" data-preset="gemini38-2k-portrait">
+      <span class="opt-title"><strong>Large diamond, further from the corner</strong></span>
+      <span class="help">For high-resolution Gemini 3.8 images: erases a large diamond about 192 pixels from the bottom-right corner.</span>
+      <svg class="glyph" aria-hidden="true" width="40" height="40" viewBox="0 0 96 96"><path d="M48 4 L92 48 L48 92 L4 48 Z"/></svg>
+    </label>
+    <label class="markopt">
+      <input type="radio" name="rmarkmode" value="older">
+      <span class="opt-title"><strong>Older watermark (before Gemini 3.5)</strong></span>
+      <span class="help">For images made with older Gemini versions, which use a different mark in a fixed spot near the corner.</span>
+    </label>
+    <label class="markopt">
+      <input type="radio" name="rmarkmode" value="custom">
+      <span class="opt-title"><strong>Custom spot (click image to place)</strong></span>
+      <span class="help">Zoom in and click or drag on the image above to align the diamond, or fine-tune X and Y by 1 pixel.</span>
+    </label>
+    <div id="rCustomSizeWrap" class="custom-size" hidden>
+      <label for="rCustomSize">Size</label>
+      <select id="rCustomSize">
+        <option value="36">36 px</option>
+        <option value="48" selected>48 px</option>
+        <option value="96">96 px</option>
+      </select>
+      <label for="rCustomX">X</label>
+      <input id="rCustomX" type="number" min="0" step="1" class="coord-input">
+      <label for="rCustomY">Y</label>
+      <input id="rCustomY" type="number" min="0" step="1" class="coord-input">
+    </div>
   </fieldset>
-  <p class="muted">If the image truly has no watermark, just close this.</p>
-  <button id="mGo">Try again</button>
-  <button id="mCancel">Not now</button>
+  <div class="field-row manual-denoise">
+    <label for="rdenoise">Residual cleanup</label>
+    <select id="rdenoise">
+      <option value="off">off (exact reversal)</option>
+      <option value="soft">soft</option>
+      <option value="ns">ns</option>
+      <option value="telea">telea</option>
+      <option value="ai" hidden>ai</option>
+    </select>
+  </div>
+  <p id="manualFooterNote" class="muted">If the image truly has no watermark, just close this.</p>
+  <p id="manualErr" class="err" role="alert" hidden></p>
+  <div class="dlg-actions">
+    <button id="mGo" type="button" class="primary">Try again</button>
+    <form method="dialog" class="dlg-close-form"><button id="mCancel" type="submit">Not now</button></form>
+  </div>
 </dialog>
+
+<dialog id="quitDialog" closedby="any" aria-labelledby="quitTitle">
+  <h1 id="quitTitle">Stop wmr?</h1>
+  <p id="quitBody" class="muted">Running jobs will be cancelled and temporary session files deleted. This page will go offline.</p>
+  <div class="dlg-actions">
+    <form method="dialog" class="dlg-close-form"><button id="quitCancel" type="submit" autofocus>Cancel</button></form>
+    <button id="quitConfirm" type="button" class="danger">Stop wmr</button>
+  </div>
+</dialog>
+
 <script src="app.js"></script>
 </body>
 </html>

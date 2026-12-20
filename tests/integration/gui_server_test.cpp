@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -33,6 +34,7 @@
 
 #include "gui/vendored.hpp"  // httplib + nlohmann::json (single include point)
 
+#include "core/blend_modes.hpp"
 #include "core/still_remove.hpp"
 #include "core/watermark_engine.hpp"
 #include "detection/still_geometry.hpp"  // kStillPresetNames
@@ -414,6 +416,29 @@ private:
 void check_no_cors(const httplib::Response& r) {
     for (const auto& kv : r.headers)
         CHECK(to_lower(kv.first).rfind("access-control-allow-", 0) != 0);
+}
+
+std::uint16_t read_le16(const std::string& s, std::size_t off) {
+    return static_cast<std::uint16_t>(
+        static_cast<unsigned char>(s[off]) |
+        (static_cast<unsigned char>(s[off + 1]) << 8));
+}
+
+std::uint32_t read_le32(const std::string& s, std::size_t off) {
+    return static_cast<std::uint32_t>(static_cast<unsigned char>(s[off])) |
+           (static_cast<std::uint32_t>(static_cast<unsigned char>(s[off + 1])) << 8) |
+           (static_cast<std::uint32_t>(static_cast<unsigned char>(s[off + 2])) << 16) |
+           (static_cast<std::uint32_t>(static_cast<unsigned char>(s[off + 3])) << 24);
+}
+
+std::uint32_t test_crc32(const std::string& data) {
+    std::uint32_t crc = 0xFFFFFFFFu;
+    for (unsigned char b : data) {
+        crc ^= b;
+        for (int i = 0; i < 8; ++i)
+            crc = (crc & 1u) ? (0xEDB88320u ^ (crc >> 1)) : (crc >> 1);
+    }
+    return crc ^ 0xFFFFFFFFu;
 }
 
 }  // namespace
@@ -935,4 +960,209 @@ TEST_CASE("POST /api/shutdown answers 200 and ends the run loop cleanly", "[gui]
     REQUIRE(ctx.srv_done());
     ctx.shutdown();
     REQUIRE(ctx.run_rc() == 0);
+}
+
+TEST_CASE("GET /api/jobs/{id} returns multi-pass and residual cleanup telemetry",
+          "[gui][gui-server]") {
+    ServerCtx ctx;
+    // Use V2 marks so single-pass runs exactly 1 pass and 2x stacked runs >=2 passes
+    // (V1 small alpha=0.50 matched by V2 alpha=0.30 legitimately runs 2 passes).
+    cv::Mat single_v2(500, 500, CV_8UC3, cv::Scalar(90, 90, 90));
+    cv::Mat stacked_v2(500, 500, CV_8UC3, cv::Scalar(90, 90, 90));
+    {
+        WatermarkEngine engine;
+        const cv::Mat& v2_small = engine.get_still_alpha(WatermarkSize::Small, WatermarkVariant::V2);
+        const cv::Point pos = get_watermark_config(500, 500, WatermarkVariant::V2).get_position(500, 500);
+        add_watermark_alpha_blend(single_v2, v2_small, pos);
+        add_watermark_alpha_blend(stacked_v2, v2_small, pos);
+        add_watermark_alpha_blend(stacked_v2, v2_small, pos);
+    }
+
+    auto res = http_post_job(ctx.port(), ctx.token(),
+                             {{"marked.png", encode_png(single_v2)},
+                              {"stacked.png", encode_png(stacked_v2)},
+                              {"clean.png", encode_png(busy_mat())},
+                              {"notes.txt", "this is not an image"}});
+    REQUIRE(res != nullptr);
+    REQUIRE(res->status == 200);
+    const std::string id = json::parse(res->body)["job_id"].get<std::string>();
+
+    const auto job = wait_job_terminal(ctx.port(), ctx.token(), id);
+    REQUIRE(job["status"].get<std::string>() == "done");
+    REQUIRE(job["files"].size() == 4);
+
+    // Single-pass removed file.
+    REQUIRE(job["files"][0]["outcome"].get<std::string>() == "removed");
+    REQUIRE(job["files"][0]["passes"].get<int>() == 1);
+    REQUIRE(job["files"][0]["effective_passes"].get<float>() >= 0.9f);
+    REQUIRE(job["files"][0]["residual_cleaned"].is_boolean());
+
+    // 2x stacked removed file.
+    REQUIRE(job["files"][1]["outcome"].get<std::string>() == "removed");
+    REQUIRE(job["files"][1]["passes"].get<int>() >= 2);
+    REQUIRE(job["files"][1]["effective_passes"].get<float>() >= 1.5f);
+    REQUIRE(job["files"][1]["residual_cleaned"].is_boolean());
+
+    // No-watermark file: zero/false telemetry.
+    REQUIRE(job["files"][2]["outcome"].get<std::string>() == "no-watermark");
+    REQUIRE(job["files"][2]["passes"].get<int>() == 0);
+    REQUIRE(job["files"][2]["effective_passes"].get<float>() == 0.0f);
+    REQUIRE(job["files"][2]["residual_cleaned"].get<bool>() == false);
+
+    // Sniff-rejected failed file: zero/false telemetry.
+    REQUIRE(job["files"][3]["outcome"].get<std::string>() == "failed");
+    REQUIRE(job["files"][3]["passes"].get<int>() == 0);
+    REQUIRE(job["files"][3]["effective_passes"].get<float>() == 0.0f);
+    REQUIRE(job["files"][3]["residual_cleaned"].get<bool>() == false);
+}
+
+TEST_CASE("GET /api/jobs/{id}/download.zip bundles cleaned files as valid STORE ZIP",
+          "[gui][gui-server]") {
+    ServerCtx ctx;
+    const std::string png = encode_png(marked_mat());
+    auto res = http_post_job(ctx.port(), ctx.token(),
+                             {{"marked.png", png}, {"marked.png", png}});
+    REQUIRE(res != nullptr);
+    REQUIRE(res->status == 200);
+    const std::string id = json::parse(res->body)["job_id"].get<std::string>();
+
+    const auto job = wait_job_terminal(ctx.port(), ctx.token(), id);
+    REQUIRE(job["status"].get<std::string>() == "done");
+    REQUIRE(job["files"].size() == 2);
+    REQUIRE(job["files"][0]["outcome"].get<std::string>() == "removed");
+    REQUIRE(job["files"][1]["outcome"].get<std::string>() == "removed");
+
+    auto dl0 = http_get(ctx.port(),
+                        "/" + ctx.token() + "/api/jobs/" + id + "/files/0/image?kind=cleaned");
+    auto dl1 = http_get(ctx.port(),
+                        "/" + ctx.token() + "/api/jobs/" + id + "/files/1/image?kind=cleaned");
+    REQUIRE(dl0 != nullptr);
+    REQUIRE(dl0->status == 200);
+    REQUIRE(dl1 != nullptr);
+    REQUIRE(dl1->status == 200);
+
+    auto zip_res = http_get(ctx.port(), "/" + ctx.token() + "/api/jobs/" + id + "/download.zip");
+    REQUIRE(zip_res != nullptr);
+    REQUIRE(zip_res->status == 200);
+    REQUIRE(zip_res->get_header_value("Content-Type") == "application/zip");
+    REQUIRE(zip_res->get_header_value("Content-Disposition") ==
+            "attachment; filename=\"wmr-" + id + "-cleaned.zip\"");
+    check_no_cors(*zip_res);
+
+    const std::string& z = zip_res->body;
+    REQUIRE(z.size() > 30 + 46 + 22);
+    // Starts with PK\x03\x04 local header and ends with 22-byte PK\x05\x06 EOCD.
+    REQUIRE(read_le32(z, 0) == 0x04034b50u);
+    const std::size_t eocd_off = z.size() - 22;
+    REQUIRE(read_le32(z, eocd_off) == 0x06054b50u);
+    REQUIRE(read_le16(z, eocd_off + 4) == 0);
+    REQUIRE(read_le16(z, eocd_off + 6) == 0);
+    REQUIRE(read_le16(z, eocd_off + 8) == 2);
+    REQUIRE(read_le16(z, eocd_off + 10) == 2);
+    const std::uint32_t cd_size = read_le32(z, eocd_off + 12);
+    const std::uint32_t cd_off = read_le32(z, eocd_off + 16);
+    REQUIRE(read_le16(z, eocd_off + 20) == 0);
+    REQUIRE(static_cast<std::size_t>(cd_off) + cd_size == eocd_off);
+
+    struct ParsedEntry {
+        std::string name;
+        std::string payload;
+        std::uint32_t crc32 = 0;
+        std::uint32_t local_off = 0;
+    };
+    std::vector<ParsedEntry> entries;
+    std::size_t cur = 0;
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(cur + 30 <= cd_off);
+        REQUIRE(read_le32(z, cur) == 0x04034b50u);
+        REQUIRE(read_le16(z, cur + 4) == 20);
+        REQUIRE(read_le16(z, cur + 6) == 0x0800u);
+        REQUIRE(read_le16(z, cur + 8) == 0);
+        const std::uint32_t crc = read_le32(z, cur + 14);
+        const std::uint32_t comp_sz = read_le32(z, cur + 18);
+        const std::uint32_t uncomp_sz = read_le32(z, cur + 22);
+        const std::uint16_t name_len = read_le16(z, cur + 26);
+        const std::uint16_t extra_len = read_le16(z, cur + 28);
+        REQUIRE(comp_sz == uncomp_sz);
+        REQUIRE(cur + 30 + name_len + extra_len + comp_sz <= cd_off);
+        ParsedEntry e;
+        e.local_off = static_cast<std::uint32_t>(cur);
+        e.crc32 = crc;
+        e.name = z.substr(cur + 30, name_len);
+        e.payload = z.substr(cur + 30 + name_len + extra_len, comp_sz);
+        REQUIRE(test_crc32(e.payload) == crc);
+        cur += 30 + name_len + extra_len + comp_sz;
+        entries.push_back(std::move(e));
+    }
+    REQUIRE(cur == cd_off);
+
+    // Verify Central Directory entries match the local headers.
+    std::size_t cd_cur = cd_off;
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(cd_cur + 46 <= eocd_off);
+        REQUIRE(read_le32(z, cd_cur) == 0x02014b50u);
+        REQUIRE(read_le16(z, cd_cur + 4) == 20);
+        REQUIRE(read_le16(z, cd_cur + 6) == 20);
+        REQUIRE(read_le16(z, cd_cur + 8) == 0x0800u);
+        REQUIRE(read_le16(z, cd_cur + 10) == 0);
+        REQUIRE(read_le32(z, cd_cur + 16) == entries[i].crc32);
+        REQUIRE(read_le32(z, cd_cur + 20) == entries[i].payload.size());
+        REQUIRE(read_le32(z, cd_cur + 24) == entries[i].payload.size());
+        const std::uint16_t name_len = read_le16(z, cd_cur + 28);
+        const std::uint16_t extra_len = read_le16(z, cd_cur + 30);
+        const std::uint16_t comment_len = read_le16(z, cd_cur + 32);
+        REQUIRE(read_le32(z, cd_cur + 42) == entries[i].local_off);
+        REQUIRE(cd_cur + 46 + name_len + extra_len + comment_len <= eocd_off);
+        REQUIRE(z.substr(cd_cur + 46, name_len) == entries[i].name);
+        cd_cur += 46 + name_len + extra_len + comment_len;
+    }
+    REQUIRE(cd_cur == eocd_off);
+
+    REQUIRE(entries[0].name == "marked_clean.png");
+    REQUIRE(entries[0].payload == dl0->body);
+    REQUIRE(entries[1].name == "marked_2_clean.png");
+    REQUIRE(entries[1].payload == dl1->body);
+
+    // Unknown job id -> 404 unknown_job.
+    {
+        auto unk = http_get(ctx.port(), "/" + ctx.token() + "/api/jobs/deadbeefdead/download.zip");
+        REQUIRE(unk != nullptr);
+        REQUIRE(unk->status == 404);
+        REQUIRE(json::parse(unk->body)["error"]["code"].get<std::string>() == "unknown_job");
+    }
+
+    // Job with only a no-watermark file -> 404 no_cleaned_files.
+    {
+        auto nw_post = http_post_job(ctx.port(), ctx.token(),
+                                     {{"clean.png", encode_png(busy_mat())}});
+        REQUIRE(nw_post != nullptr);
+        REQUIRE(nw_post->status == 200);
+        const std::string nw_id = json::parse(nw_post->body)["job_id"].get<std::string>();
+        const auto nw_job = wait_job_terminal(ctx.port(), ctx.token(), nw_id);
+        REQUIRE(nw_job["files"][0]["outcome"].get<std::string>() == "no-watermark");
+
+        auto nw_zip = http_get(ctx.port(),
+                               "/" + ctx.token() + "/api/jobs/" + nw_id + "/download.zip");
+        REQUIRE(nw_zip != nullptr);
+        REQUIRE(nw_zip->status == 404);
+        REQUIRE(json::parse(nw_zip->body)["error"]["code"].get<std::string>() ==
+                "no_cleaned_files");
+    }
+
+    // Security gates: bad token -> 404; cross-site fetch -> 403.
+    {
+        std::string bad_token = ctx.token();
+        bad_token.back() = bad_token.back() == '0' ? '1' : '0';
+        auto bad = http_get(ctx.port(), "/" + bad_token + "/api/jobs/" + id + "/download.zip");
+        REQUIRE(bad != nullptr);
+        REQUIRE(bad->status == 404);
+        check_no_cors(*bad);
+    }
+    {
+        auto xsite = http_get(ctx.port(), "/" + ctx.token() + "/api/jobs/" + id + "/download.zip",
+                              httplib::Headers{{"Sec-Fetch-Site", "cross-site"}});
+        REQUIRE(xsite != nullptr);
+        REQUIRE(xsite->status == 403);
+        check_no_cors(*xsite);
+    }
 }

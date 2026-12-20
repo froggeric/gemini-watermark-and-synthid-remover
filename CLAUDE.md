@@ -474,26 +474,38 @@ exits 2. `WMR_NO_GUI=1` or `CI` restores help-printing on no-args.
   pid-sidecar dead-run cleanup (concurrent instances coexist; the shared
   root is never wiped).
 - API: `/api/version` (presets from `kStillPresetNames` + update info),
-  `/api/jobs` (list/new), `/api/jobs/{id}` (detail/cancel),
+  `/api/jobs` (list/new), `/api/jobs/{id}` (detail/cancel; per-file JSON
+  includes `passes`, `effective_passes`, `residual_cleaned`, and exact `bbox`
+  including forced rows), `/api/jobs/{id}/download.zip` (zero-dependency
+  PKZIP32 STORE-mode batch archive with collision-safe `_clean.<ext>` names),
   `/api/jobs/{id}/files/{i}/image`, `/api/shutdown` (the Quit button, the
   SIGINT-equivalent graceful path). One JSON error envelope
   (`invalid_option`, `invalid_combination`, `payload_too_large`,
-  `too_many_pending`, `unknown_job`, `job_already_finished`; legacy/force x
-  rect/preset combinations are 400s the CLI silently ignores).
+  `too_many_pending`, `unknown_job`, `job_already_finished`,
+  `no_cleaned_files`; legacy/force x rect/preset combinations are 400s the
+  CLI silently ignores).
 - Frontend: single mark-mode radio group ("Which watermark are you
   removing?": automatic / usual spot / small diamond / large diamond /
-  older watermark) with per-option help and true-scale SVG glyphs; the
-  retry dialog previews the chosen diamond at its standard position
-  (engine's `get_watermark_config` mirrored client-side in `markConfigFor`);
-  result rows report `Watermark removed · {mark} ({W} × {H} px) · {how}`;
-  `scripts/make_icon.py` renders the app icon (favicon + header mark) from
-  the REAL 96px V2 mask with the shaped S-curve dissolve; regenerate it
-  after touching the mask.
+  older watermark) with per-option help and compact right-aligned SVG glyphs;
+  clipboard image paste + 200 MiB client-side pre-check; compare modal with
+  pinned header/controls, stage-pinned chips, draggable split line,
+  viewport-mapped zoomed slider, and peek-original; retry dialog (available on
+  both `no-watermark` and `removed` rows) with `Fit`–`800%` preview zoom,
+  one-click zoom-to-spot, per-retry cleanup selector, and pixel-accurate
+  custom-spot (`rect`) placement with `X`/`Y` inputs and 1 px arrow nudging;
+  result rows report `Watermark removed · {mark} ({W} × {H} px) · {how}` plus
+  multi-pass/halo-cleanup telemetry when triggered; terminal-job polling cache
+  eliminates N+1 requests; dialogs use `closedby="any"` (with Safari
+  `pointerdown`/`pointerup` fallback), `<form method="dialog">` close buttons,
+  and `overscroll-behavior: contain`. `scripts/make_icon.py` renders the app
+  icon (favicon + header mark) from the REAL 96px V2 mask with the shaped
+  S-curve dissolve; regenerate it after touching the mask.
 - Update notice: the CLI's once-per-24h check (shared cache, same env
   opt-outs) on a background thread; `/api/version` carries the result.
   Tests never start it (no network in the test binary).
 - Testing: unit (`[gui]`, `[gui-jobs]`, `[gui-options]`, `[gui-assets]`)
-  + live-server integration (`[gui-server]`, httplib client, 17 cases).
+  + live-server integration (`[gui-server]`, httplib client, 19 cases; 171
+  CTest cases total).
   GUI TUs must not include `cli_app.hpp` (keeps the test link FFmpeg-free);
   launch.cpp is wmr-binary-only.
 - CSP gotcha: `img-src 'self'` does NOT cover `blob:` URLs in any major engine;

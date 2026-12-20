@@ -10,6 +10,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Nothing yet.
 
+## [1.18.1] - 2026-12-20
+
+### Added
+
+- **Web GUI batch ZIP download (`GET /<token>/api/jobs/{id}/download.zip`):** Zero-dependency PKZIP32 STORE-mode archive endpoint (IEEE 802.3 CRC32, UTF-8 filename flag, collision-safe `_clean.<ext>` entry naming) surfaced as a **Download all (N)** button on job cards with 2 or more cleaned files.
+- **Web GUI multi-pass & halo cleanup telemetry:** `GuiFile` and `GET /<token>/api/jobs/{id}` now expose `passes`, `effective_passes`, and `residual_cleaned`, displayed in per-file result details when multi-pass removal or post-multipass halo cleanup runs.
+- **Web GUI clipboard paste & re-run from removed rows:** Paste images directly from the clipboard (`Cmd+V`/`Ctrl+V`) into the page, and open **Retry…** on already-removed rows (or directly from the Compare dialog) with a per-retry residual cleanup selector.
+- **Web GUI zoomable Retry preview & pixel-accurate custom spot placement:** Added a scrollable preview stage with `Fit` / `100%`–`800%` zoom buttons, one-click **Zoom to spot**, **Ctrl/Cmd + scroll wheel** zoom around the cursor, pixelated rendering at ≥300% zoom, a **Custom spot (click image to place)** mode (`36`/`48`/`96 px`, click/drag placement submitting `rect`), editable `X`/`Y` pixel inputs, and Arrow-key 1 px nudging (`Shift+Arrow` = 10 px).
+- **Web GUI Compare dialog enhancements:** Added a 2 px vertical split divider with direct pointer-drag scrubbing, high-precision `0–1000` slider bisecting the mark on open and remapping across the visible viewport when zoomed, **Hold to peek Original**, filename header, and a **Retry…** shortcut.
+- **Web GUI Quit confirmation dialog & running progress bar:** Replaced native `window.confirm()` with a `<dialog id="quitDialog">`, formatted job card titles consistently in Title Case with outcome summaries, and added a native `<progress>` bar on running jobs.
+
+### Fixed
+
+- **Zoomed Compare dialog layout:** Split `#compare` into a pinned header, scrollable `.cmp-stage` (with stage-pinned `Cleaned`/`Original` chips), and pinned `.cmp-controls` footer so controls never scroll off-screen when zoomed, fixed `#cmpShowBox` sync on zoom, prevented stale-image flash on open, and clipped `#cmpLine` overflow inside `.cmp`.
+- **Upload error reporting & offline handling:** Pre-check the 200 MiB per-file limit client-side so one oversized file cannot sink valid siblings in the same batch; surface server JSON `error.message` inline in `#dropMsg` and `#manualErr` (replacing `alert()`); narrow `jfetch()` offline detection to non-JSON 404s; close open dialogs on `showOffline()` and fully disable links for keyboard navigation.
+- **Forced-row `bbox` parity:** `JobManager::process_file` now computes the exact erased `bbox` via `get_watermark_config()` on forced rows rather than relying on client-side heuristics.
+- **Polling efficiency & UI state races:** Cached terminal job cards to eliminate N+1 polling requests, parallelized active job fetches with `Promise.all`, queued concurrent `refreshJobs()` calls, paused polling while the tab is hidden, and fixed `announceTransitions()` so live status announcements fire reliably.
+- **Accessibility & modern web platform compliance:** Added `<dialog closedby="any">` (with Safari `pointerdown`+`pointerup` fallback), `<form method="dialog">` close buttons, modal `overscroll-behavior: contain`, explicit `<label for>` + `aria-describedby="denoiseHint"`, filename-disambiguated `aria-label`s, `aria-hidden="true"` on decorative diamond SVGs, `role="alert"` / `role="list"`, modern `.sr-only` (`clip-path: inset(50%)`), WCAG AA `light-dark()` contrast for muted text/badges, softer `color-mix(in oklab, ...)` borders, and fixed nested drop-zone keyboard activation.
+
 ## [1.18.0] - 2026-12-20
 
 ### Added

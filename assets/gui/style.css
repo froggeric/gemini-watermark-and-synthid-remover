@@ -1,10 +1,44 @@
 /* wmr GUI: minimal and system-styled. color-scheme gives dark mode for free;
-   the only hand-picked colors are the outcome badges and the offline banner.
-   Each light-dark() pair is preceded by a mode-agnostic fallback so an older
-   engine degrades to a mid-tone rather than an unset property. No external
+   hand-picked colors cover brand accents, outcome badges, and alerts.
+   Every light-dark() and color-mix() token is gated with @supports over
+   mode-agnostic fallbacks so older engines degrade cleanly. No external
    resources of any kind (the CSP enforces it anyway). */
 
-:root { color-scheme: light dark; }
+:root {
+  color-scheme: light dark;
+  accent-color: #0C6B75;
+  --brand: #0C6B75;
+  --brand-hover: #09565e;
+  --brand-fg: #ffffff;
+  --muted: #57606a;
+  --border: rgba(128, 128, 128, .35);
+  --border-strong: rgba(128, 128, 128, .5);
+  --surface: rgba(128, 128, 128, .06);
+  --surface-hover: rgba(128, 128, 128, .12);
+  --link: #2f6fdb;
+  --danger: #d64545;
+  --ok: #2f9e50;
+  --warn: #9a6f0a;
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --muted: light-dark(#57606a, #9da7b3);
+    --link: light-dark(#0550ae, #58a6ff);
+    --danger: light-dark(#c0392b, #ff9296);
+    --ok: light-dark(#16803c, #56d364);
+    --warn: light-dark(#9a6700, #d4a72c);
+  }
+}
+
+@supports (color: color-mix(in oklab, currentColor 22%, transparent)) {
+  :root {
+    --border: color-mix(in oklab, currentColor 22%, transparent);
+    --border-strong: color-mix(in oklab, currentColor 36%, transparent);
+    --surface: color-mix(in oklab, currentColor 4%, transparent);
+    --surface-hover: color-mix(in oklab, currentColor 9%, transparent);
+  }
+}
 
 * { box-sizing: border-box; }
 
@@ -15,111 +49,270 @@ body {
   padding: 0 1rem;
 }
 
-.muted { opacity: .6; }
+.muted { color: var(--muted); }
 
 header { display: flex; align-items: center; gap: .55rem; margin-bottom: 1.25rem; }
 header h1 { font-size: 1.25rem; margin: 0; }
 header .mark { border-radius: 5px; flex: none; }
 header #quit { margin-left: auto; }
+
 footer { margin-top: 2.5rem; font-size: .8rem; display: grid; gap: .25rem; }
-footer a { color: #2f6fdb; color: light-dark(#0550ae, #58a6ff); }
+footer a { color: var(--link); }
 
 /* Persistent offline banner (the offline rule: never auto-clears). */
 #offline {
   padding: .7rem 1rem;
   margin-bottom: 1.25rem;
-  border: 1px solid #d64545;
+  border: 1px solid var(--danger);
   border-radius: 10px;
   background: rgba(214, 69, 69, .08);
 }
-#offline p {
-  margin: 0;
-  color: #d64545;
-  color: light-dark(#c0392b, #ff9296);
-}
+#offline p { margin: 0; color: var(--danger); }
 
-/* Update notice: informative, not an error (accent border, no red). */
+/* Update notice: informative, not an error. */
 #updateNotice {
   padding: .6rem 1rem;
   margin-bottom: 1.25rem;
-  border: 1px solid AccentColor;
+  border: 1px solid var(--brand);
   border-radius: 10px;
+  background: var(--surface);
 }
 #updateNotice p { margin: 0; }
-#updateNotice a { color: #2f6fdb; color: light-dark(#0550ae, #58a6ff); }
+#updateNotice a { color: var(--link); }
 
 /* Drop zone. */
 #drop {
-  border: 2px dashed;
+  border: 2px dashed var(--border-strong);
   border-radius: 12px;
-  padding: 3rem;
+  padding: clamp(1.5rem, 5vw, 3rem);
   text-align: center;
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease;
 }
+#drop:hover { border-color: var(--brand); background: var(--surface-hover); }
 #drop p { margin: .4rem 0; }
-#drop:focus-visible { outline: 2px solid AccentColor; outline-offset: 3px; }
-#drop.disabled { opacity: .45; pointer-events: none; }
-#drop.dragging { border-color: AccentColor; background: rgba(120, 120, 220, .08); }
-#dropStatus, #dropMsg { margin: .4rem 0 0; }
+#drop.disabled { opacity: .45; pointer-events: none; cursor: default; }
+#drop.dragging { border-color: var(--brand); background: rgba(12, 107, 117, .12); }
+#dropStatus, #dropMsg { margin: .5rem 0 0; }
+
+/* Buttons & link-buttons. */
+button, .btn {
+  font: inherit;
+  line-height: 1.3;
+  padding: .3rem .8rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  transition: background-color .12s ease, border-color .12s ease;
+}
+button:hover:not(:disabled), .btn:hover:not(.disabled-link) {
+  background: var(--surface-hover);
+}
+button:focus-visible, .btn:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+button:disabled, .btn.disabled-link {
+  opacity: .5;
+  cursor: default;
+  pointer-events: none;
+}
+button.primary, .btn.primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--brand-fg);
+  font-weight: 500;
+}
+button.primary:hover:not(:disabled), .btn.primary:hover:not(.disabled-link) {
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
+}
+button.danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+button.danger:hover:not(:disabled) {
+  background: rgba(214, 69, 69, .1);
+}
+button.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--brand-fg);
+}
 
 /* Advanced disclosure. */
 details { margin: 1rem 0; }
-summary { cursor: pointer; margin-bottom: .5rem; }
-#advanced > label { display: block; margin: .4rem 0; }
+summary { cursor: pointer; margin-bottom: .5rem; font-weight: 500; }
+.field-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin: .5rem 0 .25rem;
+}
+.check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  cursor: pointer;
+}
+#advanced > .check-label { display: inline-flex; margin: .5rem 0 .2rem; }
 
 /* The mark-mode radio group: one mutually exclusive question instead of the
    old legacy/force/preset trio (error prevention over error messaging). */
 #markmode, #rmarkmode {
-  border: 1px solid;
-  border-radius: 8px;
-  padding: .6rem .9rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: .65rem .85rem;
   margin: .5rem 0;
 }
-#markmode legend, #rmarkmode legend { padding: 0 .3rem; font-size: .85rem; opacity: .7; }
-#markmode .hint { margin: .2rem 0 .6rem; font-size: .85rem; }
-.markopt { display: block; margin: .55rem 0; }
-.markopt .help {
-  display: block;
-  margin-left: 1.4rem;
+#markmode legend, #rmarkmode legend {
+  padding: 0 .35rem;
   font-size: .85rem;
+  color: var(--muted);
+}
+#markmode .hint { margin: .2rem 0 .6rem; font-size: .85rem; }
+
+.markopt {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  column-gap: .55rem;
+  row-gap: .15rem;
+  align-items: start;
+  padding: .45rem .55rem;
+  margin: .2rem -.35rem;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.markopt:hover { background: var(--surface); }
+.markopt input[type="radio"] {
+  grid-column: 1;
+  grid-row: 1;
+  margin: .22rem 0 0;
+}
+.markopt .opt-title { grid-column: 2; grid-row: 1; }
+.markopt .help {
+  grid-column: 2;
+  grid-row: 2;
+  font-size: .85rem;
+  color: var(--muted);
 }
 .markopt .pill {
   font-size: .72rem;
   font-weight: 600;
   padding: .05rem .5rem;
   margin-left: .3rem;
-  border: 1px solid;
+  border: 1px solid var(--brand);
+  color: var(--brand);
   border-radius: 999px;
   white-space: nowrap;
 }
-.markopt .glyph { vertical-align: middle; margin-left: .45rem; }
-.markopt .glyph path { fill: none; stroke: currentColor; stroke-width: 1.5; opacity: .55; }
-.adv-divider { border: none; border-top: 1px solid; opacity: .3; margin: 1rem 0; }
-#advanced .hint { font-size: .85rem; margin: .2rem 0 .5rem; }
-
-select { font: inherit; padding: .2rem .3rem; }
-
-/* Job cards and per-file rows (filename + badge + actions, no thumbnails). */
-#jobs { display: grid; gap: 1rem; margin-top: 1.5rem; }
-.job { border: 1px solid; border-radius: 12px; padding: .9rem 1.1rem; }
-.jobhead { display: flex; align-items: baseline; gap: .6rem; margin-bottom: .6rem; }
-.jobhead h2 { flex: 1; }
-.jobhead .hide { font-size: .78rem; opacity: .7; }
-#showHidden { margin-top: .8rem; font-size: .8rem; }
-.job ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
-.job li { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
-.job li > span:first-child { flex: 1; min-width: 8rem; overflow-wrap: anywhere; }
-
-button {
-  font: inherit;
-  padding: .25rem .8rem;
-  border: 1px solid;
-  border-radius: 8px;
-  cursor: pointer;
+.markopt .glyph {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+  flex: none;
 }
-button:disabled { opacity: .5; cursor: default; }
-.job a {
-  color: #2f6fdb;
-  color: light-dark(#0550ae, #58a6ff);
+.markopt .glyph path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  opacity: .55;
+}
+.adv-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1rem 0;
+}
+#advanced .hint { font-size: .85rem; margin: .2rem 0 .6rem; }
+
+select {
+  font: inherit;
+  padding: .25rem .45rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: Canvas;
+  color: CanvasText;
+}
+
+/* Job cards and clean 2-row per-file items. */
+#jobs { display: grid; gap: 1rem; margin-top: 1.5rem; }
+.job {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: .95rem 1.1rem;
+  background: var(--surface);
+}
+.jobhead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-bottom: .65rem;
+}
+.jobhead h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 1rem;
+  min-width: 10rem;
+}
+.jobhead .hide {
+  font-size: .82rem;
+  color: var(--muted);
+}
+.job progress {
+  display: block;
+  width: 100%;
+  height: .45rem;
+  margin: -.2rem 0 .7rem;
+}
+#showHidden { margin-top: .8rem; font-size: .85rem; }
+
+.job ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: .6rem;
+}
+.job li {
+  display: grid;
+  gap: .25rem;
+  padding-top: .55rem;
+  border-top: 1px solid var(--border);
+}
+.job li:first-child { padding-top: 0; border-top: none; }
+.row-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.row-name {
+  flex: 1;
+  min-width: 8rem;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+.row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .2rem .8rem;
+  font-size: .85rem;
 }
 
 .badge {
@@ -130,93 +323,267 @@ button:disabled { opacity: .5; cursor: default; }
   border-radius: 999px;
   white-space: nowrap;
 }
-.badge.pending, .badge.queued { opacity: .55; }
-.badge.removed { color: #2f9e50; color: light-dark(#16803c, #56d364); }
-.badge.no-watermark { color: #9a6f0a; color: light-dark(#9a6700, #d4a72c); }
-.badge.failed { color: #d64545; color: light-dark(#c0392b, #ff9296); }
-.badge.not-run { opacity: .45; }
+.badge.pending, .badge.queued, .badge.not-run { color: var(--muted); }
+.badge.removed { color: var(--ok); }
+.badge.no-watermark { color: var(--warn); }
+.badge.failed { color: var(--danger); }
 
-.err {
-  font-size: .85rem;
-  color: #d64545;
-  color: light-dark(#c0392b, #ff9296);
-}
+.err { font-size: .85rem; color: var(--danger); }
 
-/* Before/after compare: the cleaned image stacks exactly over the original
-   and the slider clips it with inset(). The mark region is a bordered div on
-   the ORIGINAL layer (below the cleaned one), so it never covers cleaned
-   pixels; a CSS border stays a constant 2px at any displayed size. */
+/* Dialogs (never set display on bare dialog; only on [open]). */
 dialog {
-  border: none;
+  border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 1rem;
-  max-width: min(92vw, 920px);
+  padding: 1rem 1.15rem;
+  max-width: min(92vw, 940px);
+  width: min(92vw, 940px);
   background: Canvas;
   color: CanvasText;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .28);
 }
-dialog::backdrop { background: rgba(0, 0, 0, .55); }
-/* fit-content keeps the box/clip layers exactly the image's width, so the
-   percent-positioned overlay cannot drift when the original is narrower
-   than the dialog's other chrome. */
-.cmp { position: relative; line-height: 0; width: fit-content; }
-.cmp img { display: block; max-width: 100%; height: auto; }
-#cmpBwrap { position: absolute; inset: 0; }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop {
+  background: rgba(0, 0, 0, .55);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.dlg-head {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  margin-bottom: .75rem;
+  flex: none;
+}
+.dlg-head h1 {
+  flex: 1;
+  font-size: 1.05rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.dlg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: .85rem;
+}
+.dlg-close-form { display: contents; }
+
+/* Before/after compare dialog: pinned header + scrollable stage + pinned controls. */
+dialog#compare[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: 90vh;
+  overflow: hidden;
+}
+.cmp-stage-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow: hidden;
+  display: flex;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.cmp-stage {
+  flex: 1 1 auto;
+  overflow: auto;
+  display: flex;
+  min-height: 0;
+}
+.cmp {
+  position: relative;
+  line-height: 0;
+  width: min(100%, var(--cmp-nat-w, 100%), calc(max(120px, 90vh - 14rem) * var(--cmp-ratio, 1.5)));
+  max-width: 100%;
+  margin: auto;
+  flex: none;
+  overflow: hidden;
+  user-select: none;
+  touch-action: pan-y;
+  cursor: ew-resize;
+  transition: opacity .1s ease;
+}
+.cmp.loading { opacity: 0; }
+.cmp img {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+#cmpBwrap { position: absolute; inset: 0; pointer-events: none; }
+#cmpBwrap img { width: 100%; height: 100%; }
 #cmpBox {
   position: absolute;
   border: 2px solid #ff4d4d;
   pointer-events: none;
 }
-#cmpSlider { width: 100%; margin: .8rem 0 0; }
-#cmpShowBox, #cmpZoom { margin: .6rem .2rem 0; display: inline-block; }
-#cmpClose { margin-top: .7rem; }
-/* Zoom-to-mark: the dialog scrolls; the stack gets an explicit width so the
-   percent-positioned layers/clip/box all scale together. */
-dialog#compare.zoomed { max-height: 88vh; overflow: auto; }
-dialog#compare.zoomed .cmp img { max-width: none; width: 100%; }
-/* Half captions: "Cleaned" reveals with the cleaned layer (top-left, inside
-   the clipped wrap), "Original" sits top-right on the base layer (visible
-   where the cleaned layer is clipped away). */
+#cmpLine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 2;
+}
+#cmpLine::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .65), 0 0 6px rgba(0, 0, 0, .45);
+}
+#cmpLine::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 10px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, .65), 0 2px 6px rgba(0, 0, 0, .45);
+}
+
+/* Zoom-to-mark: only .cmp-stage scrolls; .cmp gets an explicit pixel width
+   so the percent-positioned layers, clip, line, and box all scale together. */
+dialog#compare.zoomed .cmp {
+  max-width: none;
+  touch-action: auto;
+  cursor: crosshair;
+}
+dialog#compare.zoomed .cmp img {
+  width: 100%;
+  height: auto;
+}
+
+/* Pinned stage chips stay visible in the stage corners even while zoomed. */
 .chip {
   position: absolute;
-  top: 6px; left: 6px;
-  font-size: .72rem;
+  top: 8px;
+  left: 8px;
+  font-size: .74rem;
   font-weight: 600;
   line-height: 1.4;
-  padding: .05rem .5rem;
+  padding: .1rem .55rem;
   border-radius: 999px;
-  background: rgba(0, 0, 0, .55);
-  color: #fff;
+  background: rgba(0, 0, 0, .68);
+  color: #ffffff;
+  pointer-events: none;
+  z-index: 3;
 }
-.chip.orig { left: auto; right: 6px; }
-/* Caption visibility is class-driven (set alongside the clip in setCmpClip):
-   "Cleaned" hides when no cleaned pixels show (slider 0); "Original" hides
-   when everything shown is cleaned (slider 100). */
-#cmpBwrap .chip { display: none; }
-#cmpBwrap:not(.none-visible) .chip { display: block; }
-.cmp:has(#cmpBwrap.all-visible) .chip.orig { display: none; }
+.chip.orig { left: auto; right: 8px; }
 
-/* Manual retry (no-watermark files): the original with the chosen diamond
-   previewed at its standard position, plus the same mark-mode question. */
-#manual h2 { font-size: 1rem; margin: 0 0 .4rem; overflow-wrap: anywhere; }
+.cmp-controls {
+  flex: none;
+  padding-top: .75rem;
+  display: grid;
+  gap: .6rem;
+}
+#cmpSlider { width: 100%; margin: 0; }
+.cmp-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .55rem .9rem;
+}
+.cmp-spacer { flex: 1; }
+
+/* Manual / retry dialog. */
+dialog#manual { max-width: min(92vw, 760px); width: min(92vw, 760px); max-height: 90vh; overflow: auto; }
 #manual p { margin: .4rem 0; }
-#rImgWrap { position: relative; display: inline-block; line-height: 0; max-width: 100%; }
-#rImgWrap img { display: block; max-width: 100%; height: auto; }
-#rOvl { position: absolute; }
+.r-stage {
+  max-height: 46vh;
+  overflow: auto;
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  margin: .4rem 0 .45rem;
+}
+#rImgWrap {
+  position: relative;
+  display: block;
+  line-height: 0;
+  width: min(100%, var(--r-nat-w, 100%), calc(46vh * var(--r-ratio, 1.5)));
+  max-width: 100%;
+  margin: auto;
+  flex: none;
+  user-select: none;
+}
+.r-stage.zoomed #rImgWrap { max-width: none; }
+.r-stage.pixelated #rImg { image-rendering: pixelated; }
+#rImgWrap.pickable { cursor: crosshair; touch-action: none; }
+#rImgWrap img { display: block; width: 100%; height: auto; pointer-events: none; }
+#rOvl { position: absolute; pointer-events: none; }
+#rOvl .ovl-box {
+  fill: none;
+  stroke: rgba(255, 77, 77, .45);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
 #rOvl path {
   fill: none;
   stroke: #ff4d4d;
   stroke-width: 2;
   stroke-dasharray: 6 4;
-  vector-effect: non-scaling-stroke;   /* 2 CSS px at any displayed size */
+  vector-effect: non-scaling-stroke;
 }
-#manual button { margin-top: .8rem; }
+.r-zoom-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin-bottom: .55rem;
+}
+.r-zoom-bar button { padding: .2rem .6rem; font-size: .88rem; }
+.r-zoom-label {
+  min-width: 3.4rem;
+  text-align: center;
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+}
+.custom-size {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem .6rem;
+  margin: .35rem 0 .2rem 1.7rem;
+  font-size: .9rem;
+}
+.coord-input {
+  font: inherit;
+  width: 5.2rem;
+  padding: .22rem .35rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: Canvas;
+  color: CanvasText;
+  font-variant-numeric: tabular-nums;
+}
+.manual-denoise { margin-top: .65rem; }
 
-/* Visually hidden but announced (fieldset legends for assistive tech). */
+/* Quit confirmation dialog. */
+dialog#quitDialog { max-width: min(92vw, 440px); width: min(92vw, 440px); }
+dialog#quitDialog h1 { font-size: 1.05rem; margin: 0 0 .5rem; }
+dialog#quitDialog p { margin: 0 0 .25rem; }
+
+/* Visually hidden but announced (fieldset legends & live regions). */
 .sr-only {
   position: absolute;
-  width: 1px; height: 1px;
-  margin: -1px; padding: 0; border: 0;
-  clip: rect(0 0 0 0);
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
   overflow: hidden;
   white-space: nowrap;
 }

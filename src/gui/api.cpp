@@ -1,13 +1,16 @@
 #include "gui/api.hpp"
 
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -90,10 +93,12 @@ json file_json(const GuiFile& f) {
     // no bbox, so the client synthesizes the size from the original image's
     // dimensions.
     j["has_orig"] = f.has_orig;
-    // Forced rows only: the px size the engine's size rule erased (the UI
-    // reports it and positions its preview overlay from this, instead of
-    // hot-loading the original to measure it).
+    // Forced rows only: the px size the engine's size rule erased.
     j["mark_size"] = f.mark_size > 0 ? json(f.mark_size) : json(nullptr);
+    j["passes"] = f.outcome == FileOutcome::Removed ? json(f.passes) : json(0);
+    j["effective_passes"] =
+        f.outcome == FileOutcome::Removed ? json(f.effective_passes) : json(0.0f);
+    j["residual_cleaned"] = f.outcome == FileOutcome::Removed && f.residual_cleaned;
     return j;
 }
 
@@ -145,6 +150,156 @@ std::string download_name(const JobSnapshot& job, const GuiFile& f, bool cleaned
     if (cleaned) out += "_clean";
     out += "." + f.orig_ext;
     return out;
+}
+
+bool read_file_bytes(const std::filesystem::path& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    in.seekg(0, std::ios::end);
+    const std::streamoff sz = in.tellg();
+    if (sz < 0) return false;
+    in.seekg(0, std::ios::beg);
+    out.resize(static_cast<std::size_t>(sz));
+    if (sz > 0) {
+        const auto n = static_cast<std::streamsize>(sz);
+        in.read(out.data(), n);
+        if (!in || in.gcount() != n) return false;
+    }
+    return true;
+}
+
+std::uint32_t crc32_ieee(const void* data, std::size_t len) {
+    static const std::array<std::uint32_t, 256> kTable = [] {
+        std::array<std::uint32_t, 256> t{};
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i;
+            for (int b = 0; b < 8; ++b)
+                c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            t[i] = c;
+        }
+        return t;
+    }();
+    std::uint32_t crc = 0xFFFFFFFFu;
+    const auto* p = static_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < len; ++i)
+        crc = kTable[(crc ^ p[i]) & 0xFFu] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+
+void append_u16(std::string& buf, std::uint16_t v) {
+    buf.push_back(static_cast<char>(v & 0xFFu));
+    buf.push_back(static_cast<char>((v >> 8) & 0xFFu));
+}
+
+void append_u32(std::string& buf, std::uint32_t v) {
+    buf.push_back(static_cast<char>(v & 0xFFu));
+    buf.push_back(static_cast<char>((v >> 8) & 0xFFu));
+    buf.push_back(static_cast<char>((v >> 16) & 0xFFu));
+    buf.push_back(static_cast<char>((v >> 24) & 0xFFu));
+}
+
+struct ZipEntry {
+    std::string name;
+    std::string data;
+};
+
+// Zero-dependency standard PKZIP (ZIP32) STORE-mode archive builder.
+// Returns std::nullopt if the archive would exceed 32-bit ZIP limits.
+std::optional<std::string> build_store_zip(const std::vector<ZipEntry>& entries) {
+    constexpr std::uint16_t kVersion = 20;      // PKZIP 2.0
+    constexpr std::uint16_t kFlagUtf8 = 0x0800; // EFS: UTF-8 filename encoding
+    constexpr std::uint16_t kMethodStore = 0;   // STORE (no compression)
+    constexpr std::uint16_t kDosTime = 0x0000;  // 00:00:00
+    constexpr std::uint16_t kDosDate = 0x0021;  // 1980-01-01
+    constexpr std::uint64_t kZip32Max = 0xFFFFFFFFull;
+
+    if (entries.size() >= 0xFFFFu) return std::nullopt;
+
+    std::uint64_t total_local = 0;
+    std::uint64_t total_cd = 0;
+    for (const auto& e : entries) {
+        if (e.name.size() > 0xFFFFu || e.data.size() >= kZip32Max)
+            return std::nullopt;
+        const std::uint64_t local_rec = 30ull + e.name.size() + e.data.size();
+        const std::uint64_t cd_rec = 46ull + e.name.size();
+        if (local_rec > kZip32Max - total_local) return std::nullopt;
+        total_local += local_rec;
+        if (cd_rec > kZip32Max - total_cd) return std::nullopt;
+        total_cd += cd_rec;
+    }
+    if (total_cd > kZip32Max - total_local) return std::nullopt;
+    const std::uint64_t total_size = total_local + total_cd + 22ull;
+    if (total_size >= kZip32Max) return std::nullopt;
+
+    std::string zip;
+    zip.reserve(static_cast<std::size_t>(total_size));
+
+    std::vector<std::uint32_t> local_offsets;
+    std::vector<std::uint32_t> crcs;
+    local_offsets.reserve(entries.size());
+    crcs.reserve(entries.size());
+
+    for (const auto& e : entries) {
+        const auto offset = static_cast<std::uint32_t>(zip.size());
+        const std::uint32_t crc = crc32_ieee(e.data.data(), e.data.size());
+        const auto data_size = static_cast<std::uint32_t>(e.data.size());
+        const auto name_len = static_cast<std::uint16_t>(e.name.size());
+        local_offsets.push_back(offset);
+        crcs.push_back(crc);
+
+        append_u32(zip, 0x04034b50u);  // Local file header signature
+        append_u16(zip, kVersion);     // Version needed to extract
+        append_u16(zip, kFlagUtf8);    // General purpose bit flag (UTF-8)
+        append_u16(zip, kMethodStore); // Compression method (STORE)
+        append_u16(zip, kDosTime);     // Last mod file time
+        append_u16(zip, kDosDate);     // Last mod file date
+        append_u32(zip, crc);          // CRC-32
+        append_u32(zip, data_size);    // Compressed size
+        append_u32(zip, data_size);    // Uncompressed size
+        append_u16(zip, name_len);     // File name length
+        append_u16(zip, 0);            // Extra field length
+        zip.append(e.name);
+        zip.append(e.data);
+    }
+
+    const auto cd_offset = static_cast<std::uint32_t>(zip.size());
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        const auto data_size = static_cast<std::uint32_t>(e.data.size());
+        const auto name_len = static_cast<std::uint16_t>(e.name.size());
+
+        append_u32(zip, 0x02014b50u);      // Central directory file header signature
+        append_u16(zip, kVersion);         // Version made by
+        append_u16(zip, kVersion);         // Version needed to extract
+        append_u16(zip, kFlagUtf8);        // General purpose bit flag (UTF-8)
+        append_u16(zip, kMethodStore);     // Compression method (STORE)
+        append_u16(zip, kDosTime);         // Last mod file time
+        append_u16(zip, kDosDate);         // Last mod file date
+        append_u32(zip, crcs[i]);          // CRC-32
+        append_u32(zip, data_size);        // Compressed size
+        append_u32(zip, data_size);        // Uncompressed size
+        append_u16(zip, name_len);         // File name length
+        append_u16(zip, 0);                // Extra field length
+        append_u16(zip, 0);                // File comment length
+        append_u16(zip, 0);                // Disk number start
+        append_u16(zip, 0);                // Internal file attributes
+        append_u32(zip, 0);                // External file attributes
+        append_u32(zip, local_offsets[i]); // Relative offset of local header
+        zip.append(e.name);
+    }
+    const auto cd_size = static_cast<std::uint32_t>(zip.size()) - cd_offset;
+    const auto count = static_cast<std::uint16_t>(entries.size());
+
+    append_u32(zip, 0x06054b50u); // End of central directory signature
+    append_u16(zip, 0);           // Number of this disk
+    append_u16(zip, 0);           // Disk where central directory starts
+    append_u16(zip, count);       // Total entries on this disk
+    append_u16(zip, count);       // Total entries in central directory
+    append_u32(zip, cd_size);     // Size of central directory
+    append_u32(zip, cd_offset);   // Offset of start of central directory
+    append_u16(zip, 0);           // ZIP file comment length
+
+    return zip;
 }
 
 }  // namespace
@@ -431,6 +586,65 @@ void register_routes(httplib::Server& svr, const std::string& token,
                  res.set_content(R"({"stopping":true})", "application/json");
                  request_shutdown();
              });
+
+    svr.Get(p + "/api/jobs/(\\w+)/download.zip",
+            [&jobs](const httplib::Request& req, httplib::Response& res) {
+                const std::string id = req.matches[1].str();
+                auto snap = jobs.get(id);
+                if (!snap) {
+                    send_error(res, 404, "unknown_job", "unknown job id");
+                    return;
+                }
+
+                std::vector<ZipEntry> entries;
+                entries.reserve(snap->files.size());
+                std::unordered_set<std::string> used_names;
+                for (const auto& f : snap->files) {
+                    if (f.outcome != FileOutcome::Removed || !f.has_clean) continue;
+                    auto path = jobs.file_artifact(id, f.index, /*cleaned=*/true);
+                    if (!path) continue;
+                    std::string data;
+                    if (!read_file_bytes(*path, data)) continue;
+                    std::string name = download_name(*snap, f, /*cleaned=*/true);
+                    // Defensive: sanitize_filename already strips path separators,
+                    // and orig_ext is server-sniffed, so entry names never carry paths.
+                    for (char& ch : name)
+                        if (ch == '/' || ch == '\\') ch = '_';
+                    if (!used_names.insert(name).second) {
+                        const std::string suffix = "_clean." + f.orig_ext;
+                        const std::string base =
+                            (name.size() > suffix.size() &&
+                             name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
+                                ? name.substr(0, name.size() - suffix.size())
+                                : stem_of(name);
+                        for (int n = 2; ; ++n) {
+                            std::string cand = base + "_" + std::to_string(n) + suffix;
+                            if (used_names.insert(cand).second) {
+                                name = std::move(cand);
+                                break;
+                            }
+                        }
+                    }
+                    entries.push_back(ZipEntry{std::move(name), std::move(data)});
+                }
+
+                if (entries.empty()) {
+                    send_error(res, 404, "no_cleaned_files",
+                               "no cleaned files available in this job");
+                    return;
+                }
+
+                auto zip_bytes = build_store_zip(entries);
+                if (!zip_bytes) {
+                    send_error(res, 500, "archive_too_large",
+                               "archive exceeds 32-bit ZIP size limit");
+                    return;
+                }
+
+                res.set_content(std::move(*zip_bytes), "application/zip");
+                res.set_header("Content-Disposition",
+                               "attachment; filename=\"wmr-" + id + "-cleaned.zip\"");
+            });
 
     svr.Get(p + "/api/jobs/(\\w+)/files/(\\d+)/image",
             [&jobs](const httplib::Request& req, httplib::Response& res) {

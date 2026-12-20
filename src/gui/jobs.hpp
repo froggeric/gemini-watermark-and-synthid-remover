@@ -55,6 +55,9 @@ struct GuiFile {
     bool forced = false;              // removal ran because force was set
     bool has_orig = true;             // false for sniff-rejected entries (no orig/<i>.<ext>)
     int mark_size = 0;                // forced rows only: the px size the size rule erased (0 = n/a)
+    int passes = 0;
+    float effective_passes = 0.0f;
+    bool residual_cleaned = false;
 };
 
 struct PendingUpload { std::string name; std::string ext; std::string bytes; };

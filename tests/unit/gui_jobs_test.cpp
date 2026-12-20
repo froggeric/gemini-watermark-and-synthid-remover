@@ -553,3 +553,84 @@ TEST_CASE("end to end: the real processor removes a mark and writes a decodable 
     REQUIRE(orig.has_value());
     REQUIRE(fs::exists(*orig));
 }
+
+TEST_CASE("forced removal computes exact bbox and mark_size from watermark config",
+          "[gui][gui-jobs]") {
+    TempDir root;
+    JobManager mgr(root.p / "run");
+
+    // Default V2 forced removal on a 500x500 image.
+    {
+        JobOptions opts;
+        opts.force = true;
+        std::string id;
+        REQUIRE_FALSE(mgr.create_job({{"plain.png", "png", png_bytes(500, 500)}}, {}, opts, 100,
+                                     1LL << 30, id));
+        REQUIRE(wait_terminal(mgr, id) == JobStatus::Done);
+
+        auto snap = mgr.get(id);
+        REQUIRE(snap.has_value());
+        const auto& f = snap->files[0];
+        const auto cfg = wmr::get_watermark_config(500, 500, wmr::WatermarkVariant::V2);
+        const auto pos = cfg.get_position(500, 500);
+        REQUIRE(f.outcome == FileOutcome::Removed);
+        REQUIRE(f.forced == true);
+        REQUIRE(f.variant == "V2");
+        REQUIRE(f.passes == 1);
+        REQUIRE(f.effective_passes == 1.0f);
+        REQUIRE(f.residual_cleaned == false);
+        REQUIRE(f.mark_size == cfg.logo_size);
+        REQUIRE(f.bbox.has_value());
+        REQUIRE(*f.bbox == cv::Rect(pos.x, pos.y, cfg.logo_size, cfg.logo_size));
+    }
+
+    // Legacy V1 forced removal on a 500x500 image.
+    {
+        JobOptions opts;
+        opts.force = true;
+        opts.legacy = true;
+        std::string id;
+        REQUIRE_FALSE(mgr.create_job({{"plain_v1.png", "png", png_bytes(500, 500)}}, {}, opts, 100,
+                                     1LL << 30, id));
+        REQUIRE(wait_terminal(mgr, id) == JobStatus::Done);
+
+        auto snap = mgr.get(id);
+        REQUIRE(snap.has_value());
+        const auto& f = snap->files[0];
+        const auto cfg = wmr::get_watermark_config(500, 500, wmr::WatermarkVariant::V1);
+        const auto pos = cfg.get_position(500, 500);
+        REQUIRE(f.outcome == FileOutcome::Removed);
+        REQUIRE(f.forced == true);
+        REQUIRE(f.variant == "V1");
+        REQUIRE(f.passes == 1);
+        REQUIRE(f.mark_size == cfg.logo_size);
+        REQUIRE(f.bbox.has_value());
+        REQUIRE(*f.bbox == cv::Rect(pos.x, pos.y, cfg.logo_size, cfg.logo_size));
+    }
+}
+
+TEST_CASE("2x stacked synthetic watermark records multi-pass telemetry", "[gui][gui-jobs]") {
+    TempDir root;
+    JobManager mgr(root.p / "run");
+
+    cv::Mat img(500, 500, CV_8UC3, cv::Scalar(90, 90, 90));
+    wmr::WatermarkEngine engine;
+    engine.add_watermark(img);
+    engine.add_watermark(img);
+    std::vector<unsigned char> buf;
+    cv::imencode(".png", img, buf);
+    const std::string stacked(buf.begin(), buf.end());
+
+    std::string id;
+    REQUIRE_FALSE(mgr.create_job({{"stacked.png", "png", stacked}}, {}, JobOptions{}, 100,
+                                 1LL << 30, id));
+    REQUIRE(wait_terminal(mgr, id) == JobStatus::Done);
+
+    auto snap = mgr.get(id);
+    REQUIRE(snap.has_value());
+    const auto& f = snap->files[0];
+    REQUIRE(f.outcome == FileOutcome::Removed);
+    REQUIRE(f.has_clean);
+    REQUIRE(f.passes >= 2);
+    REQUIRE(f.effective_passes >= 1.5f);
+}

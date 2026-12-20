@@ -2,43 +2,114 @@
 const $ = (id) => document.getElementById(id);
 const TOKEN = location.pathname.split("/")[1];        // URL: /<token>/...
 const api = (p) => `/${TOKEN}${p}`;
+
 let offline = false, pollTimer = null, heartbeatTimer = null;
 let submitting = false;
+let lastAnyRunning = false;
+let lastJobsCount = 0;
+
 const hiddenJobs = new Set();      // client-side "Hide" on finished cards
-const cardEls = new Map();         // job_id -> { el, sig } (stable rendering)
+const cardEls = new Map();         // job_id -> { el, sig, terminal }
 const prevOutcomes = new Map();    // "job:index" -> outcome (aria-live transitions)
 
+const isTerminal = (s) => s === "done" || s === "failed" || s === "cancelled";
+
 async function jfetch(url, opts) {
+  let r;
   try {
-    const r = await fetch(url, opts);
-    if (r.status === 404 && url.includes("/api/")) { showOffline(); throw new Error("gone"); }
-    return r;
-  } catch (e) { showOffline(); throw e; }
+    r = await fetch(url, opts);
+  } catch (e) {
+    showOffline();
+    throw e;
+  }
+  const ct = r.headers.get("content-type") || "";
+  if (r.status === 404 && url.includes("/api/") && !ct.includes("application/json")) {
+    showOffline();
+    throw new Error("gone");
+  }
+  return r;
 }
+
+async function readErrorMessage(r, fallback) {
+  try {
+    const ct = r.headers.get("content-type") || "";
+    if (ct.includes("application/json")) {
+      const data = await r.json();
+      if (data && data.error && data.error.message) return data.error.message;
+    }
+  } catch (e) { /* fall through to fallback */ }
+  return fallback;
+}
+
 function showOffline(msg) {
-  if (offline) return; offline = true;
+  if (offline) return;
+  offline = true;
+  document.querySelectorAll("dialog[open]").forEach(d => d.close());
   if (msg) $("offlineText").textContent = msg;
-  $("offline").hidden = false; $("drop").classList.add("disabled");
-  document.querySelectorAll("button").forEach(b => b.disabled = true);
-  // Download is an <a>, not a button; the offline rule pins it disabled too.
-  document.querySelectorAll("#jobs a").forEach(a => { a.style.pointerEvents = "none"; a.style.opacity = ".5"; });
+  $("offline").hidden = false;
+  $("drop").classList.add("disabled");
+  document.querySelectorAll("button").forEach(b => { b.disabled = true; });
+  // Download links are <a>, not <button>: disable for both pointer and keyboard.
+  document.querySelectorAll("#jobs a").forEach(a => {
+    a.setAttribute("aria-disabled", "true");
+    a.tabIndex = -1;
+    a.removeAttribute("href");
+    a.classList.add("disabled-link");
+  });
+  stopTimers();
+}
+
+function stopTimers() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
 }
+
 function announce(text) { $("announcer").textContent = text; }
 
 // Map a mark-mode radio value to the server options it sends. One mutually
-// exclusive choice replaces the old legacy/force/preset trio, so the two
-// combinations the server rejects (preset with legacy or force) cannot be
-// expressed at all.
-function modeOptions(group) {
+// exclusive choice replaces the old legacy/force/preset trio, so invalid
+// combinations cannot be expressed at all.
+function modeOptions(group, customRect) {
   const el = document.querySelector(`input[name="${group}"]:checked`);
-  const mode = el.value;
+  const mode = el ? el.value : "auto";
   const o = {};
   if (mode === "usual") o.forceRemove = true;
   if (mode === "older") { o.legacy = true; o.forceRemove = true; }  // --force --legacy
-  if (el.dataset.preset && (mode === "small" || mode === "large")) o.geoPreset = el.dataset.preset;
+  if (el && el.dataset.preset && (mode === "small" || mode === "large"))
+    o.geoPreset = el.dataset.preset;
+  if (mode === "custom" && customRect) o.rect = customRect;
   return o;
+}
+
+function makePastedFilename(mime, index) {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-` +
+                `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const ext = mime === "image/jpeg" ? "jpg"
+            : mime === "image/webp" ? "webp"
+            : "png";
+  const suffix = index > 0 ? `-${index + 1}` : "";
+  return `pasted-${stamp}${suffix}.${ext}`;
+}
+
+function installBackdropFallback(dialogs) {
+  if ("closedBy" in HTMLDialogElement.prototype) return;
+  const isOutside = (d, e) => {
+    const r = d.getBoundingClientRect();
+    return e.target === d &&
+      (e.clientX < r.left || e.clientX > r.right ||
+       e.clientY < r.top || e.clientY > r.bottom);
+  };
+  dialogs.forEach(d => {
+    let downOutside = false;
+    d.addEventListener("pointerdown", (e) => { downOutside = isOutside(d, e); });
+    d.addEventListener("pointerup", (e) => {
+      if (downOutside && isOutside(d, e)) d.close();
+      downOutside = false;
+    });
+    d.addEventListener("pointercancel", () => { downOutside = false; });
+  });
 }
 
 async function init() {
@@ -46,8 +117,8 @@ async function init() {
     const v = await (await jfetch(api("/api/version"))).json();
     $("version").textContent = "v" + v.version;
     const servedPresets = v.presets || [];
-    // A preset the server does not know (renamed upstream) degrades to
-    // disabled-with-a-reason instead of a 400 on every upload.
+    // A preset the server does not know degrades to disabled-with-a-reason
+    // instead of a 400 on every upload.
     document.querySelectorAll("input[data-preset]").forEach(r => {
       if (!servedPresets.includes(r.dataset.preset)) {
         r.disabled = true;
@@ -55,10 +126,13 @@ async function init() {
         r.closest("label").classList.add("muted");
       }
     });
-    if (v.features && v.features.denoise_ai)
-      document.querySelector('#denoise option[value=ai]').hidden = false;
+    if (v.features && v.features.denoise_ai) {
+      document.querySelector('#denoise option[value="ai"]').hidden = false;
+      document.querySelector('#rdenoise option[value="ai"]').hidden = false;
+    }
     checkUpdate(v.update);                       // fresh-cache result is already here
     setTimeout(async () => {                     // the background fetch resolves later
+      if (offline) return;
       try { checkUpdate((await (await jfetch(api("/api/version"))).json()).update); }
       catch (e) { /* offline banner already up */ }
     }, 4000);
@@ -76,17 +150,53 @@ async function init() {
   $("drop").addEventListener("dragenter", () => { if (++dragDepth) $("drop").classList.add("dragging"); });
   $("drop").addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("drop").classList.remove("dragging"); } });
   $("drop").addEventListener("drop", () => { dragDepth = 0; $("drop").classList.remove("dragging"); });
+
   $("browse").addEventListener("click", () => $("file").click());
-  // The focus affordance the tabindex promises: Enter/Space opens the picker.
-  $("drop").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); }
+  $("drop").addEventListener("click", (e) => {
+    if (offline || submitting) return;
+    if (e.target.closest("button, a, input")) return;
+    $("file").click();
   });
+
   // Reset after reading: browsers fire no change event when the picker
-  // re-selects the SAME files, which would silently ignore a re-run of the
-  // same image with different options (the classic file-input gotcha).
+  // re-selects the SAME files.
   $("file").addEventListener("change", (e) => { submit([...e.target.files]); e.target.value = ""; });
-  // Hidden finished cards come back on demand (display-only; jobs stay on
-  // the server).
+
+  // Global clipboard paste for images (ignores text inputs and offline state).
+  document.addEventListener("paste", (e) => {
+    if (offline) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || t.tagName === "TEXTAREA" ||
+              (t.tagName === "INPUT" && !/^(checkbox|radio|button|submit|reset|range|file)$/i.test(t.type)))) {
+      return;
+    }
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const raw = [];
+    if (cd.items && cd.items.length) {
+      for (const item of cd.items) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const f = item.getAsFile();
+          if (f) raw.push(f);
+        }
+      }
+    } else if (cd.files && cd.files.length) {
+      for (const f of cd.files) {
+        if (f.type.startsWith("image/")) raw.push(f);
+      }
+    }
+    if (!raw.length) return;
+    e.preventDefault();
+    let unnamedIdx = 0;
+    const named = raw.map(f => {
+      if (f.name) return f;
+      const fname = makePastedFilename(f.type, unnamedIdx++);
+      return new File([f], fname, { type: f.type || "image/png" });
+    });
+    submit(named);
+  });
+
+  // Hidden finished cards come back on demand (display-only; jobs stay on server).
   $("showHidden").addEventListener("click", () => { hiddenJobs.clear(); refreshJobs(); });
 
   // The closed Advanced summary reflects non-default choices, so a leftover
@@ -95,12 +205,11 @@ async function init() {
     const bits = [];
     const mode = document.querySelector('input[name="markmode"]:checked');
     if (mode && mode.value !== "auto")
-      bits.push(mode.parentElement.querySelector("strong").textContent.toLowerCase());
+      bits.push(mode.closest("label").querySelector("strong").textContent.toLowerCase());
     if ($("denoise").value !== "off") bits.push("cleanup: " + $("denoise").value);
     if ($("keepprov").checked) bits.push("keep provenance");
     $("advanced").querySelector("summary").textContent =
       bits.length ? `Advanced (${bits.join(" · ")})` : "Advanced";
-    // The cleanup select's one-line hint follows the selection.
     $("denoiseHint").textContent = {
       off: "Undo the overlay exactly, with no other change (recommended).",
       soft: "Gentle blur over the spot, for when a faint trace remains.",
@@ -113,35 +222,45 @@ async function init() {
     .forEach(el => el.addEventListener("change", updateSummary));
   updateSummary();
 
-  // Quit button: the server's graceful path (same as Ctrl-C). After the POST
-  // the page cannot reach it anymore; the banner explains.
-  $("quit").addEventListener("click", async () => {
-    if (!confirm("Stop wmr? Running jobs will be cancelled and session files " +
-                 "deleted. The page will go offline.")) return;
+  // Quit dialog: native modal replacement for window.confirm().
+  $("quit").addEventListener("click", () => {
+    if (lastAnyRunning) {
+      $("quitBody").textContent =
+        "Running jobs will be cancelled and all temporary session files will be deleted. This page will go offline.";
+    } else if (lastJobsCount > 0) {
+      $("quitBody").textContent =
+        "Temporary session files from your jobs will be deleted, and this page will go offline.";
+    } else {
+      $("quitBody").textContent = "wmr will stop and this page will go offline.";
+    }
+    $("quitConfirm").disabled = false;
+    $("quitDialog").showModal();
+  });
+  $("quitConfirm").addEventListener("click", async () => {
+    $("quitConfirm").disabled = true;
     $("quit").disabled = true;
+    $("quitDialog").close();
     try {
       await jfetch(api("/api/shutdown"), { method: "POST" });
       showOffline("wmr was stopped from this page. Restart wmr and open the new URL it prints.");
     } catch (e) { /* jfetch already showed the offline banner */ }
   });
 
-  // Clicking OUTSIDE THE DIALOG BOX (the backdrop) closes it; clicks inside
-  // the dialog box, including its padding, do not. Two guards:
-  // the geometric test (padding is inside the rect) AND target === dialog
-  // (keyboard-synthesized clicks carry clientX/Y = 0 and target the focused
-  // inner element, so they are filtered by both). Esc and the Close/Cancel
-  // buttons also close.
-  [$("compare"), $("manual")].forEach(d =>
-    d.addEventListener("click", (e) => {
-      const r = d.getBoundingClientRect();
-      if (e.target === d &&
-          (e.clientX < r.left || e.clientX > r.right ||
-           e.clientY < r.top || e.clientY > r.bottom)) d.close();
-    }));
+  // Pause polling & heartbeat while tab is hidden; refresh immediately when visible.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopTimers();
+    } else {
+      if (document.title.startsWith("Done")) document.title = "wmr";
+      if (!offline) refreshJobs();
+    }
+  });
+
+  installBackdropFallback([$("compare"), $("manual"), $("quitDialog")]);
+  initCompareEvents();
+  initRetryEvents();
 }
 
-// Show the update notice when the server reports a known-newer release
-// (absent on WMR_UPDATE_CHECK=OFF builds or when opted out).
 function checkUpdate(u) {
   if (!(u && u.known && u.newer)) return;
   $("updateLatest").textContent = u.latest;
@@ -156,122 +275,240 @@ function options() {
   });
 }
 
+const FILE_CAP_BYTES = 209715200;                      // 200 MiB per-file server cap
 const JOB_CAP_BYTES = 1073741824, JOB_CAP_FILES = 100;
+
 async function submit(files) {
   if (offline || !files.length || submitting) return;
-  $("dropMsg").hidden = true; $("dropMsg").textContent = "";   // stale failure notice goes
-  // No client-side extension filter: the server's sniff classifies every file,
-  // and unsupported ones come back as visible per-file "unsupported format"
-  // rows (the spec's upload contract). The split below enforces the job caps.
-  const chunks = []; let cur = [], curB = 0;           // client-side split per the caps
+  $("dropMsg").hidden = true;
+  $("dropMsg").textContent = "";
+
+  const oversized = [];
+  const valid = [];
   for (const f of files) {
+    if (f.size > FILE_CAP_BYTES) oversized.push(f.name || "(unnamed)");
+    else valid.push(f);
+  }
+
+  const messages = [];
+  if (oversized.length) {
+    messages.push(
+      `${oversized.length} file${oversized.length > 1 ? "s exceed" : " exceeds"} the 200 MiB limit: ` +
+      oversized.slice(0, 5).join(", ") + (oversized.length > 5 ? "…" : "")
+    );
+  }
+  if (!valid.length) {
+    $("dropMsg").textContent = messages.join(" ");
+    $("dropMsg").hidden = false;
+    return;
+  }
+
+  // Split valid files into chunks obeying the per-job caps.
+  const chunks = [];
+  let cur = [], curB = 0;
+  for (const f of valid) {
     if (cur.length && (cur.length >= JOB_CAP_FILES || curB + f.size > JOB_CAP_BYTES)) {
-      chunks.push(cur); cur = []; curB = 0;            // never push an empty chunk
+      chunks.push(cur); cur = []; curB = 0;
     }
     cur.push(f); curB += f.size;
   }
   if (cur.length) chunks.push(cur);
 
-  submitting = true;                                    // block accidental double drops
+  submitting = true;
   const failedChunks = [];
+  let lastReason = "";
   for (let c = 0; c < chunks.length; c++) {
     $("dropStatus").hidden = false;
     $("dropStatus").textContent =
-      `Adding ${files.length} file${files.length > 1 ? "s" : ""}…` +
+      `Adding ${valid.length} file${valid.length > 1 ? "s" : ""}…` +
       (chunks.length > 1 ? ` (part ${c + 1} of ${chunks.length})` : "");
     const fd = new FormData();
     chunks[c].forEach(f => fd.append("files", f, f.name));
     fd.append("options", JSON.stringify(options()));
     try {
       const r = await jfetch(api("/api/jobs"), { method: "POST", body: fd });
-      if (!r.ok) { failedChunks.push(...chunks[c].map(f => f.name)); continue; }
+      if (!r.ok) {
+        const reason = await readErrorMessage(r, `HTTP ${r.status}`);
+        if (reason) lastReason = reason;
+        failedChunks.push(...chunks[c].map(f => f.name));
+        continue;
+      }
     } catch (e) {
-      // Network error (the offline banner is up): this chunk AND every chunk
-      // not yet attempted are reported, never silently abandoned.
       for (let k = c; k < chunks.length; k++)
         failedChunks.push(...chunks[k].map(f => f.name));
       break;
     }
   }
   submitting = false;
-  $("dropStatus").hidden = true; $("dropStatus").textContent = "";
+  $("dropStatus").hidden = true;
+  $("dropStatus").textContent = "";
+
   if (failedChunks.length) {
-    // One visible inline message; never a silent loss and never alert().
-    $("dropMsg").hidden = false;
-    $("dropMsg").textContent =
-      `${failedChunks.length} file${failedChunks.length > 1 ? "s" : ""} could not be ` +
-      `uploaded: ${failedChunks.slice(0, 5).join(", ")}` +
-      (failedChunks.length > 5 ? "…" : "");
+    const reasonSeg = lastReason ? ` (${lastReason})` : "";
+    messages.push(
+      `${failedChunks.length} file${failedChunks.length > 1 ? "s" : ""} could not be uploaded${reasonSeg}: ` +
+      failedChunks.slice(0, 5).join(", ") + (failedChunks.length > 5 ? "…" : "")
+    );
   }
-  await refreshJobs(); startPolling();
+  if (messages.length) {
+    $("dropMsg").textContent = messages.join(" ");
+    $("dropMsg").hidden = false;
+  }
+  await refreshJobs();
+  startPolling();
 }
+
 function startPolling() {
-  if (pollTimer || offline) return;
+  if (pollTimer || offline || document.hidden) return;
   pollTimer = setInterval(refreshJobs, 500);
   if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
 }
-// Idle liveness: with no running jobs the fast poll stops, so a Ctrl-C'd or
-// dead server would otherwise go unnoticed until the next Download click
-// (which is a plain link, not a jfetch). A slow heartbeat notices for us.
+
 function startHeartbeatIfIdle() {
-  if (heartbeatTimer || pollTimer || offline) return;
+  if (heartbeatTimer || pollTimer || offline || document.hidden) return;
   heartbeatTimer = setInterval(async () => {
     try { await jfetch(api("/api/version")); } catch (e) { /* banner is up */ }
   }, 12000);
 }
 
-const BADGE = { pending: "…", queued: "queued", removed: "removed", "no-watermark": "no watermark found",
-                failed: "failed", "not-run": "skipped" };
+const BADGE = {
+  pending: "…",
+  queued: "queued",
+  removed: "removed",
+  "no-watermark": "no watermark found",
+  failed: "failed",
+  "not-run": "skipped",
+};
+
 let refreshInFlight = null;
+let refreshQueued = false;
 function refreshJobs() {
-  // Single-flight: callers (interval, submit, cancel, retry) must not
-  // interleave clear/append cycles.
-  return refreshInFlight ??= doRefresh().finally(() => { refreshInFlight = null; });
+  if (refreshInFlight) {
+    refreshQueued = true;
+    return refreshInFlight;
+  }
+  const run = async () => {
+    do {
+      refreshQueued = false;
+      await doRefresh();
+    } while (refreshQueued && !offline);
+  };
+  refreshInFlight = run().finally(() => { refreshInFlight = null; });
+  return refreshInFlight;
 }
+
 async function doRefresh() {
   let jobs;
-  try { jobs = await (await jfetch(api("/api/jobs"))).json(); }
-  catch (e) { return; }
+  try {
+    const r = await jfetch(api("/api/jobs"));
+    if (!r.ok) return;
+    jobs = await r.json();
+  } catch (e) { return; }
+
+  lastJobsCount = jobs.length;
   const visible = jobs.filter(j => !hiddenJobs.has(j.job_id));
-  let anyRunning = false;
+
+  // Skip fetching details for jobs already cached as terminal whose summary is still terminal.
+  const toFetch = [];
+  for (const j of visible) {
+    const cached = cardEls.get(j.job_id);
+    if (cached && cached.terminal && isTerminal(j.status)) continue;
+    toFetch.push(j);
+  }
+
+  const fetched = new Map();
+  if (toFetch.length) {
+    const results = await Promise.all(toFetch.map(async (j) => {
+      try {
+        const r = await jfetch(api("/api/jobs/" + j.job_id));
+        if (!r.ok) return [j.job_id, null];
+        return [j.job_id, await r.json()];
+      } catch (e) {
+        return [j.job_id, null];
+      }
+    }));
+    if (offline) return;
+    for (const [id, data] of results) {
+      if (data) fetched.set(id, data);
+    }
+  }
+
+  let anyRunning = jobs.some(j => j.status === "queued" || j.status === "running");
   const seen = new Set();
-  // The list is newest-first; iterate OLDEST-first and prepend each new card,
-  // so the newest lands on top and reload order matches live order (prepend
-  // in list order would invert the whole board).
-  for (let vi = visible.length - 1; vi >= 0; vi--) {
-    const j = visible[vi];
-    let full;
-    try { full = await (await jfetch(api("/api/jobs/" + j.job_id))).json(); }
-    catch (e) { return; }
+  const orderedIds = [];
+
+  for (const j of visible) {
+    const existing = cardEls.get(j.job_id);
+    if (existing && existing.terminal && isTerminal(j.status)) {
+      seen.add(j.job_id);
+      orderedIds.push(j.job_id);
+      continue;
+    }
+    const full = fetched.get(j.job_id);
+    if (!full) {
+      if (existing) {
+        seen.add(j.job_id);
+        orderedIds.push(j.job_id);
+      }
+      continue;
+    }
     if (full.status === "queued" || full.status === "running") anyRunning = true;
     seen.add(j.job_id);
+    orderedIds.push(j.job_id);
     const sig = signature(full);
-    const existing = cardEls.get(j.job_id);
-    if (existing && existing.sig === sig) continue;      // untouched: keep the node
+    const term = isTerminal(full.status);
+    if (existing && existing.sig === sig) {
+      existing.terminal = term;
+      continue;
+    }
     const el = renderJob(full);
     if (existing) existing.el.replaceWith(el);
-    else $("jobs").prepend(el);
-    cardEls.set(j.job_id, { el, sig });
+    cardEls.set(j.job_id, { el, sig, terminal: term });
     announceTransitions(full);
   }
+
+  // Prune cards no longer visible.
   for (const [id, { el }] of cardEls) {
     if (!seen.has(id)) {
-      el.remove(); cardEls.delete(id);
-      for (let k = 0; ; k++) {                           // prune the announcer's map too
-        const key = `${id}:${k}`, had = prevOutcomes.delete(key);
-        if (!had) break;
+      el.remove();
+      cardEls.delete(id);
+      for (const key of prevOutcomes.keys()) {
+        if (key.startsWith(`${id}:`)) prevOutcomes.delete(key);
       }
     }
   }
-  const anyHidden = hiddenJobs.size > 0;
-  $("showHidden").hidden = !anyHidden;
-  if (anyRunning) startPolling();
-  else { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } startHeartbeatIfIdle(); }
+
+  // Ensure exact newest-first DOM order without moving already-ordered nodes.
+  const container = $("jobs");
+  for (let idx = 0; idx < orderedIds.length; idx++) {
+    const entry = cardEls.get(orderedIds[idx]);
+    if (!entry) continue;
+    const currentAtIdx = container.children[idx];
+    if (currentAtIdx !== entry.el) {
+      container.insertBefore(entry.el, currentAtIdx || null);
+    }
+  }
+
+  lastAnyRunning = anyRunning;
+  $("showHidden").hidden = hiddenJobs.size === 0;
+  if (anyRunning) {
+    startPolling();
+  } else {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    startHeartbeatIfIdle();
+  }
 }
+
 function signature(j) {
-  return JSON.stringify([j.status, j.current_file_index, j.queue_position,
-    j.files.map(f => [f.outcome, f.error, f.forced, f.geometry_source, f.bbox, f.score])]);
+  return JSON.stringify([
+    j.status, j.current_file_index, j.queue_position,
+    j.files.map(f => [
+      f.outcome, f.error, f.forced, f.geometry_source, f.bbox, f.score,
+      f.passes, f.effective_passes, f.residual_cleaned, f.has_orig, f.mark_size, f.variant,
+    ]),
+  ]);
 }
+
 function announceTransitions(j) {
   j.files.forEach((f, i) => {
     const key = `${j.job_id}:${i}`;
@@ -285,65 +522,164 @@ function announceTransitions(j) {
         flashTitleIfHidden();
       }
     }
-    if (f.outcome !== "pending") prevOutcomes.set(key, f.outcome);
+    prevOutcomes.set(key, f.outcome);
   });
 }
+
 function flashTitleIfHidden() {
   if (!document.hidden || document.title.startsWith("Done")) return;
   document.title = "Done · wmr";
-  const restore = () => { document.title = "wmr"; document.removeEventListener("visibilitychange", restore); };
-  document.addEventListener("visibilitychange", restore);
 }
 
-const MODE_LABELS = { auto: "Find it automatically", usual: "The usual spot (skip the search)",
-                      small: "Small diamond, close to the corner", large: "Large diamond, further from the corner",
-                      older: "Older watermark (before Gemini 3.5)" };
+function formatJobHeading(j, counts) {
+  if (j.status === "running") {
+    const cur = Math.min((j.current_file_index ?? 0) + 1, j.files.length);
+    return `Running · file ${cur} of ${j.files.length}`;
+  }
+  if (j.status === "queued") {
+    return `Queued · position ${Math.max(j.queue_position ?? 0, 1)} in line`;
+  }
+  const titleStatus = j.status ? (j.status[0].toUpperCase() + j.status.slice(1)) : "Done";
+  const parts = [];
+  if (counts.removed) parts.push(`${counts.removed} removed`);
+  if (counts.noWatermark) parts.push(`${counts.noWatermark} no watermark`);
+  if (counts.failed) parts.push(`${counts.failed} failed`);
+  if (counts.notRun && j.status === "cancelled") parts.push(`${counts.notRun} skipped`);
+  if (parts.length) return `${titleStatus} · ${parts.join(", ")}`;
+  return `${titleStatus} (${j.files.length} file${j.files.length === 1 ? "" : "s"})`;
+}
+
 function renderJob(j) {
-  const card = document.createElement("section"); card.className = "job";
+  const card = document.createElement("section");
+  card.className = "job";
+
+  const counts = { removed: 0, noWatermark: 0, failed: 0, notRun: 0 };
+  for (const f of j.files) {
+    if (f.outcome === "removed") counts.removed++;
+    else if (f.outcome === "no-watermark") counts.noWatermark++;
+    else if (f.outcome === "failed") counts.failed++;
+    else if (f.outcome === "not-run") counts.notRun++;
+  }
+
   const head = document.createElement("h2");
-  // The snapshot's progress fields, rendered (they were served but unused).
-  if (j.status === "running")
-    head.textContent = `Running · file ${Math.min((j.current_file_index ?? 0) + 1, j.files.length)} of ${j.files.length}`;
-  else if (j.status === "queued")
-    head.textContent = `Queued · position ${Math.max(j.queue_position ?? 0, 1)} in line`;
-  else head.textContent = `${j.status} (${j.files.length} file${j.files.length>1?"s":""})`;
-  card.appendChild(head);
-  const headWrap = document.createElement("div"); headWrap.className = "jobhead";
+  head.textContent = formatJobHeading(j, counts);
+
+  const headWrap = document.createElement("div");
+  headWrap.className = "jobhead";
   headWrap.appendChild(head);
+
+  if (counts.removed >= 2) {
+    const zip = document.createElement("a");
+    zip.className = "btn";
+    zip.href = api(`/api/jobs/${j.job_id}/download.zip`);
+    zip.download = "";
+    zip.textContent = `Download all (${counts.removed})`;
+    zip.setAttribute("aria-label", `Download all ${counts.removed} cleaned files`);
+    headWrap.appendChild(zip);
+  }
+
   if (j.status === "queued" || j.status === "running") {
-    const c = document.createElement("button"); c.textContent = "Cancel";
+    const c = document.createElement("button");
+    c.type = "button";
+    c.textContent = "Cancel";
+    c.setAttribute("aria-label", "Cancel job");
     c.addEventListener("click", () => {
-      c.disabled = true; c.textContent = "Cancelling…";   // acknowledged; no double click
-      jfetch(api(`/api/jobs/${j.job_id}/cancel`), {method:"POST"})
+      c.disabled = true;
+      c.textContent = "Cancelling…";
+      jfetch(api(`/api/jobs/${j.job_id}/cancel`), { method: "POST" })
         .then(refreshJobs).catch(() => {});
     });
     headWrap.appendChild(c);
   } else {
-    const h = document.createElement("button"); h.className = "hide"; h.textContent = "Hide";
+    const h = document.createElement("button");
+    h.type = "button";
+    h.className = "hide";
+    h.textContent = "Hide";
+    h.setAttribute("aria-label", "Hide job");
     h.addEventListener("click", () => { hiddenJobs.add(j.job_id); refreshJobs(); });
     headWrap.appendChild(h);
   }
   card.appendChild(headWrap);
+
+  if (j.status === "running" && j.files.length > 0) {
+    const cur = Math.min((j.current_file_index ?? 0) + 1, j.files.length);
+    const prog = document.createElement("progress");
+    prog.value = cur;
+    prog.max = j.files.length;
+    prog.setAttribute("aria-label", "Job progress");
+    card.appendChild(prog);
+  }
+
   const list = document.createElement("ul");
+  list.setAttribute("role", "list");
   j.files.forEach((f, i) => {
     const li = document.createElement("li");
-    const name = document.createElement("span"); name.textContent = f.name; li.appendChild(name);
-    const badge = document.createElement("span"); badge.className = "badge " + (f.outcome || "pending");
-    badge.textContent = BADGE[f.outcome || "pending"];   // the "forced" nuance lives in the detail line
-    if ((f.outcome || "pending") === "pending") badge.setAttribute("aria-label", "working");
-    li.appendChild(badge);
-    if (f.outcome === "removed") {
-      const a = document.createElement("a"); a.href = api(`/api/jobs/${j.job_id}/files/${i}/image?kind=cleaned`);
-      a.download = ""; a.textContent = "Download"; li.appendChild(a);
-      const cmp = document.createElement("button"); cmp.textContent = "Compare";
-      cmp.addEventListener("click", () => openCompare(j, i, f)); li.appendChild(cmp);
-      renderTypeDetail(li, f);
+
+    const mainRow = document.createElement("div");
+    mainRow.className = "row-main";
+
+    const name = document.createElement("span");
+    name.className = "row-name";
+    name.textContent = f.name;
+    mainRow.appendChild(name);
+
+    const outcome = f.outcome || "pending";
+    const badge = document.createElement("span");
+    badge.className = "badge " + outcome;
+    badge.textContent = BADGE[outcome] || outcome;
+    if (outcome === "pending") badge.setAttribute("aria-label", "working");
+    mainRow.appendChild(badge);
+
+    const actions = document.createElement("span");
+    actions.className = "row-actions";
+
+    if (outcome === "removed") {
+      const a = document.createElement("a");
+      a.className = "btn primary";
+      a.href = api(`/api/jobs/${j.job_id}/files/${i}/image?kind=cleaned`);
+      a.download = "";
+      a.textContent = "Download";
+      a.setAttribute("aria-label", `Download ${f.name}`);
+      actions.appendChild(a);
+
+      const cmp = document.createElement("button");
+      cmp.type = "button";
+      cmp.textContent = "Compare";
+      cmp.setAttribute("aria-label", `Compare ${f.name}`);
+      cmp.addEventListener("click", () => openCompare(j, i, f));
+      actions.appendChild(cmp);
+
+      if (f.has_orig) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.textContent = "Retry…";
+        retryBtn.setAttribute("aria-label", `Retry ${f.name}`);
+        retryBtn.addEventListener("click", () => openRetry(j.job_id, i, f));
+        actions.appendChild(retryBtn);
+      }
+    } else if (outcome === "no-watermark") {
+      const m = document.createElement("button");
+      m.type = "button";
+      m.textContent = "Retry with a hint";
+      m.setAttribute("aria-label", `Retry with a hint for ${f.name}`);
+      m.addEventListener("click", () => openRetry(j.job_id, i, f));
+      actions.appendChild(m);
     }
-    if (f.outcome === "no-watermark") {
-      const m = document.createElement("button"); m.textContent = "Retry with a hint";
-      m.addEventListener("click", () => openRetry(j.job_id, i, f.name)); li.appendChild(m);
+
+    if (actions.childNodes.length) mainRow.appendChild(actions);
+    li.appendChild(mainRow);
+
+    const metaRow = document.createElement("div");
+    metaRow.className = "row-meta";
+    if (outcome === "removed") renderTypeDetail(metaRow, f);
+    if (f.error) {
+      const e = document.createElement("span");
+      e.className = "err";
+      e.textContent = f.error;
+      metaRow.appendChild(e);
     }
-    if (f.error) { const e = document.createElement("span"); e.className = "err"; e.textContent = f.error; li.appendChild(e); }
+    if (metaRow.childNodes.length) li.appendChild(metaRow);
+
     list.appendChild(li);
   });
   card.appendChild(list);
@@ -351,11 +687,9 @@ function renderJob(j) {
 }
 
 // The per-file detail line: "Watermark removed · {which mark} ({W} × {H} px)
-// · {how the spot was chosen}", plus the glance note on rows where no
-// verifying search ran. The px figure is the footprint actually erased: the
-// searched bbox, or (forced rows) the size the engine's rule erased, served
-// with the row.
-function renderTypeDetail(li, f) {
+// · {how the spot was chosen}[ · N passes (X.XX×)][ · halo cleaned]",
+// plus the glance note on rows where no verifying search ran.
+function renderTypeDetail(container, f) {
   const size = f.bbox ? f.bbox[2] : f.mark_size;
   const which = f.variant === "V1" ? "older watermark"
               : size >= 96 ? "large diamond" : "small diamond";
@@ -363,157 +697,752 @@ function renderTypeDetail(li, f) {
   const how = (f.forced || f.geometry_source === "model") ? "at its usual spot"
             : (f.geometry_source === "preset" || f.geometry_source === "rect") ? "at a known spot"
             : "found automatically";
-  const line = document.createElement("span"); line.className = "muted";
-  line.textContent = `Watermark removed · ${which}${sizeSeg} · ${how}`;
-  li.appendChild(line);
-  // The glance note fires ONLY where no verifying search ran (forced, or an
-  // explicitly pinned spot). geometry_source "model" on a non-forced row
-  // means the detector DID search and confirmed the mark there.
+
+  let text = `Watermark removed · ${which}${sizeSeg} · ${how}`;
+  if ((f.passes && f.passes > 1) || (f.effective_passes && f.effective_passes > 1.05)) {
+    const passCount = f.passes || 2;
+    const eff = Number(f.effective_passes || passCount).toFixed(2);
+    text += ` · ${passCount} passes (${eff}×)`;
+  }
+  if (f.residual_cleaned) {
+    text += " · halo cleaned";
+  }
+
+  const line = document.createElement("span");
+  line.className = "muted";
+  line.textContent = text;
+  container.appendChild(line);
+
   if (f.forced || f.geometry_source === "preset" || f.geometry_source === "rect") {
-    const note = document.createElement("span"); note.className = "muted glance";
+    const note = document.createElement("span");
+    note.className = "muted glance";
     note.textContent = "Spot set without a search · worth a quick glance at the corner";
-    li.appendChild(note);
+    container.appendChild(note);
   }
 }
 
-// The engine's own position model (core/types.hpp get_watermark_config),
-// mirrored client-side so the retry preview shows exactly where each choice
-// erases: {logo_size, margin} per mode for a WxH image.
+// Engine position model (core/types.hpp get_watermark_config), mirrored
+// client-side for retry preview and mark_size fallback.
 function markConfigFor(mode, W, H) {
   const large = W > 1024 && H > 1024;
   if (mode === "older") return large ? { n: 96, m: 64 } : { n: 48, m: 32 };   // V1
   if (mode === "small") return { n: 48, m: 96 };                              // preset
   if (mode === "large") return { n: 96, m: 192 };                             // preset
-  // usual (V2 model): large -> 96 @192; small -> 36 @ scaled margin
-  // (v2_small_config_from_dims: 192 * long/side, side by short-side band)
   if (large) return { n: 96, m: 192 };
   const long_s = Math.max(W, H), short_s = Math.min(W, H);
   const src = short_s >= 566 ? 2752 : short_s >= 550 ? 2816 : 2848;
   return { n: 36, m: Math.round(192 * long_s / src) };
 }
-let cmpMarkBBox = null;   // the compare dialog's current mark box (zoom target)
+
+/* ---------- Compare Dialog ---------- */
+let cmpOpenSeq = 0;
+let cmpMarkBBox = null;
+let cmpSplitFrac = 0.5;   // 0 = all original, 1 = all cleaned (fraction of full image)
+let cmpPeeking = false;
+let cmpCurrent = null;    // { jobId, fileIndex, file }
+
+function cmpVisibleSpan() {
+  const stage = $("cmpStage"), stack = $("cmpStack");
+  if (!$("compare").classList.contains("zoomed")) return { start: 0, end: 1 };
+  const fullW = stack.offsetWidth;
+  if (!fullW || fullW <= stage.clientWidth + 1) return { start: 0, end: 1 };
+  const start = Math.max(0, Math.min(1, stage.scrollLeft / fullW));
+  const end = Math.max(start, Math.min(1, (stage.scrollLeft + stage.clientWidth) / fullW));
+  return { start, end };
+}
+
+function renderCmpSplit(frac, isPeek) {
+  const f = Math.max(0, Math.min(1, frac));
+  const pct = f * 100;
+  $("cmpBwrap").style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+  const line = $("cmpLine");
+  line.style.left = pct + "%";
+  const loading = $("cmpStack").classList.contains("loading");
+  line.hidden = loading || isPeek;
+
+  if (loading) {
+    $("cmpChipCleaned").hidden = true;
+    $("cmpChipOrig").hidden = true;
+    return;
+  }
+  const { start, end } = cmpVisibleSpan();
+  $("cmpChipCleaned").hidden = isPeek || f <= start + 0.002;
+  $("cmpChipOrig").hidden = !isPeek && f >= end - 0.002;
+}
+
+function syncSliderFromSplit() {
+  const { start, end } = cmpVisibleSpan();
+  const t = end > start ? Math.max(0, Math.min(1, (cmpSplitFrac - start) / (end - start))) : 0.5;
+  $("cmpSlider").value = String(Math.round(t * 1000));
+}
+
+function setCmpPeek(on) {
+  cmpPeeking = Boolean(on);
+  const btn = $("cmpPeek");
+  btn.setAttribute("aria-pressed", String(cmpPeeking));
+  btn.classList.toggle("active", cmpPeeking);
+  renderCmpSplit(cmpPeeking ? 0 : cmpSplitFrac, cmpPeeking);
+}
+
+function setSplitFromClientX(clientX) {
+  const rect = $("cmpStack").getBoundingClientRect();
+  if (!rect.width) return;
+  cmpSplitFrac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  if (cmpPeeking) setCmpPeek(false);
+  renderCmpSplit(cmpSplitFrac, false);
+  syncSliderFromSplit();
+}
+
+function initCompareEvents() {
+  const dlg = $("compare");
+  const stage = $("cmpStage");
+  const stack = $("cmpStack");
+  const line = $("cmpLine");
+  const peek = $("cmpPeek");
+
+  $("cmpSlider").addEventListener("input", (e) => {
+    const t = Number(e.target.value) / 1000;
+    const { start, end } = cmpVisibleSpan();
+    cmpSplitFrac = start + t * (end - start);
+    if (cmpPeeking) setCmpPeek(false);
+    renderCmpSplit(cmpSplitFrac, false);
+  });
+
+  stage.addEventListener("scroll", () => {
+    if (!dlg.classList.contains("zoomed")) return;
+    syncSliderFromSplit();
+    renderCmpSplit(cmpPeeking ? 0 : cmpSplitFrac, cmpPeeking);
+  });
+
+  $("cmpShowBox").addEventListener("change", (e) => {
+    $("cmpBox").hidden = !cmpMarkBBox || !e.target.checked;
+  });
+
+  $("cmpZoom").addEventListener("change", () => {
+    $("cmpBox").hidden = !cmpMarkBBox || !$("cmpShowBox").checked;
+    applyZoom(cmpMarkBBox);
+  });
+
+  // Dragging directly on the split line always scrubs seamlessly (zoomed or not).
+  let lineDragging = false;
+  line.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.stopPropagation();
+    e.preventDefault();
+    lineDragging = true;
+    line.setPointerCapture(e.pointerId);
+    setSplitFromClientX(e.clientX);
+  });
+  line.addEventListener("pointermove", (e) => {
+    if (!lineDragging) return;
+    setSplitFromClientX(e.clientX);
+  });
+  const endLineDrag = () => { lineDragging = false; };
+  line.addEventListener("pointerup", endLineDrag);
+  line.addEventListener("pointercancel", endLineDrag);
+
+  // Dragging on .cmp scrubs when unzoomed; when zoomed, a click (without drag)
+  // jumps the split to that x coordinate without interfering with scrolling.
+  let stackDragging = false;
+  let stackPressed = false;
+  let downX = 0, downY = 0;
+  stack.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (e.target === line) return;
+    stackPressed = true;
+    downX = e.clientX;
+    downY = e.clientY;
+    if (!dlg.classList.contains("zoomed")) {
+      stackDragging = true;
+      stack.setPointerCapture(e.pointerId);
+      setSplitFromClientX(e.clientX);
+    }
+  });
+  stack.addEventListener("pointermove", (e) => {
+    if (!stackDragging) return;
+    setSplitFromClientX(e.clientX);
+  });
+  stack.addEventListener("pointerup", (e) => {
+    const wasPressed = stackPressed;
+    stackPressed = false;
+    if (stackDragging) {
+      stackDragging = false;
+      return;
+    }
+    if (wasPressed && dlg.classList.contains("zoomed")) {
+      const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
+      if (dist < 5) setSplitFromClientX(e.clientX);
+    }
+  });
+  stack.addEventListener("pointercancel", () => {
+    stackDragging = false;
+    stackPressed = false;
+  });
+
+  // Hold to peek Original: hold via pointer or Space/Enter, or toggle on synthetic click.
+  let peekFromPointer = false;
+  let suppressNextClick = false;
+  peek.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    peekFromPointer = true;
+    suppressNextClick = true;
+    try { peek.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    setCmpPeek(true);
+  });
+  const releasePointerPeek = () => {
+    if (!peekFromPointer) return;
+    peekFromPointer = false;
+    setCmpPeek(false);
+    setTimeout(() => { suppressNextClick = false; }, 0);
+  };
+  peek.addEventListener("pointerup", releasePointerPeek);
+  peek.addEventListener("pointercancel", releasePointerPeek);
+  peek.addEventListener("keydown", (e) => {
+    if (e.key !== " " && e.key !== "Enter") return;
+    e.preventDefault();
+    if (!e.repeat) {
+      setCmpPeek(true);
+    }
+  });
+  peek.addEventListener("keyup", (e) => {
+    if (e.key !== " " && e.key !== "Enter") return;
+    e.preventDefault();
+    setCmpPeek(false);
+  });
+  peek.addEventListener("blur", () => {
+    peekFromPointer = false;
+    suppressNextClick = false;
+    if (cmpPeeking) setCmpPeek(false);
+  });
+  peek.addEventListener("click", () => {
+    if (suppressNextClick) { suppressNextClick = false; return; }
+    setCmpPeek(!cmpPeeking);
+  });
+
+  $("cmpRetry").addEventListener("click", () => {
+    const cur = cmpCurrent;
+    dlg.close();
+    if (cur) openRetry(cur.jobId, cur.fileIndex, cur.file);
+  });
+
+  dlg.addEventListener("close", () => {
+    peekFromPointer = false;
+    suppressNextClick = false;
+    setCmpPeek(false);
+    resetZoom();
+  });
+}
+
 function openCompare(j, i, f) {
-  const a = $("cmpA"), box = $("cmpBox");
-  cmpMarkBBox = null;                                   // never the previous file's
-  $("cmpZoom").checked = false;                         // start un-zoomed every open
-  $("cmpZoom").disabled = true;                         // until a mark box is known
-  $("cmpB").src = api(`/api/jobs/${j.job_id}/files/${i}/image?kind=cleaned`);
-  a.onload = () => {
-    // The mark region is drawn on the ORIGINAL layer only (a plain bordered
-    // div positioned in percent: crisp and constant thickness at any size).
-    // Forced rows carry no bbox; their spot is the position model itself.
+  const seq = ++cmpOpenSeq;
+  cmpCurrent = { jobId: j.job_id, fileIndex: i, file: f };
+  cmpMarkBBox = null;
+  cmpSplitFrac = 0.5;
+  setCmpPeek(false);
+  resetZoom();
+
+  $("cmpTitle").textContent = f.name;
+  $("cmpZoom").checked = false;
+  $("cmpZoom").disabled = true;
+  $("cmpBox").hidden = true;
+  $("cmpRetry").hidden = !f.has_orig;
+  $("cmpStack").classList.add("loading");
+  $("cmpLine").hidden = true;
+  $("cmpChipCleaned").hidden = true;
+  $("cmpChipOrig").hidden = true;
+
+  const a = $("cmpA"), bImg = $("cmpB"), box = $("cmpBox"), stack = $("cmpStack");
+  let loadedA = false, loadedB = false, revealed = false;
+
+  const maybeReveal = () => {
+    if (seq !== cmpOpenSeq || revealed || !loadedA || !loadedB) return;
+    revealed = true;
+
+    if (a.naturalWidth && a.naturalHeight) {
+      stack.style.setProperty("--cmp-nat-w", a.naturalWidth + "px");
+      stack.style.setProperty("--cmp-ratio", String(a.naturalWidth / a.naturalHeight));
+    }
+
     let b = f.bbox;
-    if (!b && f.mark_size) {
+    if (!b && f.mark_size && a.naturalWidth) {
       const { n, m } = markConfigFor(f.variant === "V1" ? "older" : "usual",
                                      a.naturalWidth, a.naturalHeight);
       b = [a.naturalWidth - m - n, a.naturalHeight - m - n, n, n];
     }
-    if (!b) { box.hidden = true; $("cmpZoom").disabled = true; cmpMarkBBox = null; return; }
-    $("cmpZoom").disabled = false;
-    cmpMarkBBox = b;
-    const [x, y, w, h] = b;
-    box.style.left = (x / a.naturalWidth * 100) + "%";
-    box.style.top = (y / a.naturalHeight * 100) + "%";
-    box.style.width = (w / a.naturalWidth * 100) + "%";
-    box.style.height = (h / a.naturalHeight * 100) + "%";
-    box.hidden = !$("cmpShowBox").checked;
-    applyZoom(b);
+    if (b && a.naturalWidth && a.naturalHeight) {
+      cmpMarkBBox = b;
+      $("cmpZoom").disabled = false;
+      const [x, y, w, h] = b;
+      box.style.left = (x / a.naturalWidth * 100) + "%";
+      box.style.top = (y / a.naturalHeight * 100) + "%";
+      box.style.width = (w / a.naturalWidth * 100) + "%";
+      box.style.height = (h / a.naturalHeight * 100) + "%";
+      box.hidden = !$("cmpShowBox").checked;
+      cmpSplitFrac = Math.max(0, Math.min(1, (x + w / 2) / a.naturalWidth));
+    } else {
+      cmpMarkBBox = null;
+      $("cmpZoom").disabled = true;
+      box.hidden = true;
+      cmpSplitFrac = 0.5;
+    }
+
+    stack.classList.remove("loading");
+    syncSliderFromSplit();
+    renderCmpSplit(cmpSplitFrac, false);
+    if ($("cmpZoom").checked) applyZoom(cmpMarkBBox);
   };
-  a.src = api(`/api/jobs/${j.job_id}/files/${i}/image?kind=original`);
-  $("cmpShowBox").onchange = (e) => { box.hidden = !e.target.checked; };
-  $("cmpZoom").onchange = () => {
-    if (box.hidden && $("cmpZoom").checked) box.hidden = false;
-    applyZoom(cmpMarkBBox);
-  };
-  // First frame must match the knob: clip the cleaned layer to the slider
-  // position before the dialog opens (it was showing 100% cleaned before).
-  // The same helper toggles the half-caption classes (no brittle style-string
-  // matching in CSS).
-  const setCmpClip = (v) => {
-    $("cmpBwrap").style.clipPath = `inset(0 ${100 - v}% 0 0)`;
-    $("cmpBwrap").classList.toggle("none-visible", v <= 0);
-    $("cmpBwrap").classList.toggle("all-visible", v >= 100);
-  };
-  setCmpClip(Number($("cmpSlider").value));
-  $("cmpSlider").oninput = (e) => setCmpClip(Number(e.target.value));
-  $("cmpClose").onclick = () => $("compare").close();
-  $("compare").onclose = resetZoom;
-  resetZoom();
+
+  a.onload = () => { if (seq === cmpOpenSeq) { loadedA = true; maybeReveal(); } };
+  bImg.onload = () => { if (seq === cmpOpenSeq) { loadedB = true; maybeReveal(); } };
+  a.onerror = () => { if (seq === cmpOpenSeq) { loadedA = true; maybeReveal(); } };
+  bImg.onerror = () => { if (seq === cmpOpenSeq) { loadedB = true; maybeReveal(); } };
+
+  const cleanUrl = api(`/api/jobs/${j.job_id}/files/${i}/image?kind=cleaned`);
+  const origUrl = api(`/api/jobs/${j.job_id}/files/${i}/image?kind=original`);
+  const sameA = a.getAttribute("src") === origUrl && a.complete && a.naturalWidth > 0;
+  const sameB = bImg.getAttribute("src") === cleanUrl && bImg.complete && bImg.naturalWidth > 0;
+
   $("compare").showModal();
-}
-// Zoom-to-mark: scale the stack so the MARK lands at ~38% of the dialog's
-// visible width. The mark's fraction of the image is invariant under uniform
-// scaling, so this must be a multiple of the FITTED display size, never a
-// function of the mark's own pixel size (2.5*bw px would zoom OUT for every
-// real mark: 36-96px marks -> a 90-240px image).
-function applyZoom(b) {
-  if (!$("cmpZoom").checked) { resetZoom(); return; }
-  const a = $("cmpA");
-  const bw = (b && b[2]) || 48;
-  const dlgW = $("compare").clientWidth || 800;
-  const fitted = Math.min(a.naturalWidth || dlgW, dlgW);
-  const s = Math.min(Math.max((0.38 * dlgW * (a.naturalWidth || 1)) / (bw * fitted), 1), 40);
-  $("compare").classList.add("zoomed");
-  document.querySelector(".cmp").style.width = Math.round(fitted * s) + "px";
-  $("cmpBox").scrollIntoView({ block: "center", inline: "center" });
-}
-function resetZoom() {
-  document.querySelector(".cmp").style.width = "";
-  $("compare").classList.remove("zoomed");
+
+  if (sameB) loadedB = true;
+  else bImg.src = cleanUrl;
+
+  if (sameA) loadedA = true;
+  else a.src = origUrl;
+
+  if (sameA && sameB) maybeReveal();
 }
 
-// Position the dashed preview diamond over the original.
-function placeRetryOverlay() {
+function applyZoom(b) {
+  if (!$("cmpZoom").checked || !b) {
+    resetZoom();
+    syncSliderFromSplit();
+    renderCmpSplit(cmpPeeking ? 0 : cmpSplitFrac, cmpPeeking);
+    return;
+  }
+  const a = $("cmpA");
+  const stage = $("cmpStage");
+  const stack = $("cmpStack");
+  const natW = a.naturalWidth || 1, natH = a.naturalHeight || 1;
+  const bw = b[2] || 48;
+  const stageW = stage.clientWidth || 720;
+  const fitted = Math.min(natW, stageW);
+  const s = Math.min(Math.max((0.38 * stageW * natW) / (bw * fitted), 1), 40);
+  const targetW = Math.round(fitted * s);
+  const targetH = Math.round(targetW * (natH / natW));
+
+  $("compare").classList.add("zoomed");
+  stack.style.width = targetW + "px";
+
+  const cx = (b[0] + b[2] / 2) / natW;
+  const cy = (b[1] + b[3] / 2) / natH;
+  stage.scrollLeft = Math.max(0, Math.round(cx * targetW - stage.clientWidth / 2));
+  stage.scrollTop = Math.max(0, Math.round(cy * targetH - stage.clientHeight / 2));
+
+  syncSliderFromSplit();
+  renderCmpSplit(cmpPeeking ? 0 : cmpSplitFrac, cmpPeeking);
+}
+
+function resetZoom() {
+  $("cmpStack").style.width = "";
+  $("compare").classList.remove("zoomed");
+  $("cmpStage").scrollLeft = 0;
+  $("cmpStage").scrollTop = 0;
+}
+
+/* ---------- Retry / Manual Dialog ---------- */
+let retryCtx = null;   // { jobId, fileIndex, file }
+let retryCustom = { x: 0, y: 0, n: 48, initialized: false };
+let retryImgReady = false;
+const RETRY_ZOOM_STEPS = [0, 1, 2, 4, 6, 8];   // 0 = Fit; >0 = CSS px per image px
+let retryZoom = 0;
+let retryLastSpot = null;   // { x, y, n } in natural image pixels
+
+function clampCustomSpot(cx, cy, sizeChoice, W, H) {
+  const n = Math.max(8, Math.min(Math.round(sizeChoice), W, H));
+  const x = Math.round(Math.max(0, Math.min(W - n, cx - n / 2)));
+  const y = Math.round(Math.max(0, Math.min(H - n, cy - n / 2)));
+  return { x, y, n };
+}
+
+function initCustomSpotIfNeeded(W, H) {
+  if (retryCustom.initialized || !W || !H) return;
+  const f = retryCtx && retryCtx.file;
+  const pickChoice = (sz) => (sz >= 72 ? 96 : sz <= 40 ? 36 : 48);
+  if (f && f.bbox && f.bbox.length === 4) {
+    const [bx, by, bw, bh] = f.bbox;
+    const choice = pickChoice(bw);
+    $("rCustomSize").value = String(choice);
+    const clamped = clampCustomSpot(bx + bw / 2, by + bh / 2, choice, W, H);
+    retryCustom = { ...clamped, initialized: true };
+  } else {
+    const cfg = markConfigFor("usual", W, H);
+    const choice = pickChoice(cfg.n);
+    $("rCustomSize").value = String(choice);
+    const cx = W - cfg.m - cfg.n / 2;
+    const cy = H - cfg.m - cfg.n / 2;
+    const clamped = clampCustomSpot(cx, cy, choice, W, H);
+    retryCustom = { ...clamped, initialized: true };
+  }
+}
+
+function centerRetryStageOn(normX, normY) {
+  const stage = $("rStage"), wrap = $("rImgWrap");
+  if (!retryZoom || !wrap.offsetWidth || !wrap.offsetHeight) return;
+  const targetLeft = Math.round(normX * wrap.offsetWidth - stage.clientWidth / 2);
+  const targetTop = Math.round(normY * wrap.offsetHeight - stage.clientHeight / 2);
+  stage.scrollLeft = Math.max(0, Math.min(stage.scrollWidth - stage.clientWidth, targetLeft));
+  stage.scrollTop = Math.max(0, Math.min(stage.scrollHeight - stage.clientHeight, targetTop));
+}
+
+function centerRetryOnSpot() {
+  const img = $("rImg");
+  if (!retryImgReady || !img.naturalWidth || !img.naturalHeight || !retryLastSpot) return;
+  const cx = (retryLastSpot.x + retryLastSpot.n / 2) / img.naturalWidth;
+  const cy = (retryLastSpot.y + retryLastSpot.n / 2) / img.naturalHeight;
+  centerRetryStageOn(cx, cy);
+}
+
+function setRetryZoom(zoom, focusNorm) {
+  const stage = $("rStage"), wrap = $("rImgWrap"), img = $("rImg");
+  const prevZoom = retryZoom;
+  let anchorX = focusNorm ? focusNorm.x : null;
+  let anchorY = focusNorm ? focusNorm.y : null;
+
+  // Preserve current viewport center if zooming without an explicit anchor.
+  if (anchorX === null && prevZoom > 0 && wrap.offsetWidth && wrap.offsetHeight) {
+    anchorX = (stage.scrollLeft + stage.clientWidth / 2) / wrap.offsetWidth;
+    anchorY = (stage.scrollTop + stage.clientHeight / 2) / wrap.offsetHeight;
+  } else if (anchorX === null && retryLastSpot && img.naturalWidth && img.naturalHeight) {
+    anchorX = (retryLastSpot.x + retryLastSpot.n / 2) / img.naturalWidth;
+    anchorY = (retryLastSpot.y + retryLastSpot.n / 2) / img.naturalHeight;
+  }
+
+  retryZoom = zoom;
+  const zoomed = retryZoom > 0 && retryImgReady && img.naturalWidth > 0;
+  stage.classList.toggle("zoomed", zoomed);
+  stage.classList.toggle("pixelated", zoomed && retryZoom >= 3);
+
+  if (zoomed) {
+    wrap.style.width = Math.round(img.naturalWidth * retryZoom) + "px";
+    $("rZoomLabel").textContent = Math.round(retryZoom * 100) + "%";
+    if (anchorX !== null && anchorY !== null) centerRetryStageOn(anchorX, anchorY);
+  } else {
+    wrap.style.width = "";
+    stage.scrollLeft = 0;
+    stage.scrollTop = 0;
+    $("rZoomLabel").textContent = "Fit";
+  }
+
+  const idx = RETRY_ZOOM_STEPS.indexOf(retryZoom);
+  $("rZoomOut").disabled = !retryImgReady || retryZoom === 0;
+  $("rZoomIn").disabled = !retryImgReady || idx === RETRY_ZOOM_STEPS.length - 1;
+  $("rZoomFit").disabled = !retryImgReady || retryZoom === 0;
+  $("rZoomSpot").disabled = !retryImgReady;
+}
+
+function placeRetryOverlay(centerIfZoomed = false) {
   const img = $("rImg"), ovl = $("rOvl");
-  const mode = document.querySelector('input[name="rmarkmode"]:checked').value;
-  if (!img.naturalWidth) { ovl.hidden = true; return; }
+  const checked = document.querySelector('input[name="rmarkmode"]:checked');
+  const mode = checked ? checked.value : "usual";
+  const isCustom = mode === "custom";
+
+  $("rCustomSizeWrap").hidden = !isCustom;
+  $("rImgWrap").classList.toggle("pickable", isCustom);
+
+  if (!retryImgReady || !img.naturalWidth || !img.naturalHeight) {
+    ovl.hidden = true;
+    return;
+  }
   const W = img.naturalWidth, H = img.naturalHeight;
-  const { n, m } = markConfigFor(mode, W, H);
-  const x = W - m - n, y = H - m - n;   // margin is from the right/bottom edges
+  $("rImgWrap").style.setProperty("--r-nat-w", W + "px");
+  $("rImgWrap").style.setProperty("--r-ratio", String(W / H));
+  let x, y, n;
+  if (isCustom) {
+    initCustomSpotIfNeeded(W, H);
+    const sizeChoice = Number($("rCustomSize").value) || 48;
+    const clamped = clampCustomSpot(
+      retryCustom.x + retryCustom.n / 2,
+      retryCustom.y + retryCustom.n / 2,
+      sizeChoice, W, H
+    );
+    retryCustom = { ...clamped, initialized: true };
+    ({ x, y, n } = retryCustom);
+    const inX = $("rCustomX"), inY = $("rCustomY");
+    inX.max = String(Math.max(0, W - n));
+    inY.max = String(Math.max(0, H - n));
+    if (document.activeElement !== inX) inX.value = String(x);
+    if (document.activeElement !== inY) inY.value = String(y);
+  } else {
+    const cfg = markConfigFor(mode, W, H);
+    n = cfg.n;
+    x = W - cfg.m - n;
+    y = H - cfg.m - n;
+  }
+  retryLastSpot = { x, y, n };
   ovl.style.left = (x / W * 100) + "%";
   ovl.style.top = (y / H * 100) + "%";
   ovl.style.width = (n / W * 100) + "%";
   ovl.style.height = (n / H * 100) + "%";
   ovl.hidden = false;
+  if (centerIfZoomed && retryZoom > 0) centerRetryOnSpot();
 }
 
-// Retry for a no-watermark file: the original image with the chosen diamond
-// previewed at its standard position, plus the same mark-mode question minus
-// the automatic option (already tried), pre-selecting the usual spot (the
-// most common cause is a visible mark the search keeps missing).
-function openRetry(jobId, fileIndex, fileName) {
-  $("manualTitle").textContent = fileName;
-  $("mGo").disabled = false; $("mGo").textContent = "Try again";  // never a bricked button
-  document.querySelector('input[name="rmarkmode"][value="usual"]').checked = true;
+function initRetryEvents() {
+  const wrap = $("rImgWrap");
+  const stage = $("rStage");
   const img = $("rImg");
-  img.onload = placeRetryOverlay;
-  img.src = api(`/api/jobs/${jobId}/files/${fileIndex}/image?kind=original`);
+  const dlg = $("manual");
+
+  img.addEventListener("load", () => {
+    retryImgReady = true;
+    placeRetryOverlay();
+    setRetryZoom(retryZoom);
+  });
+
   document.querySelectorAll('input[name="rmarkmode"]').forEach(r =>
-    r.onchange = placeRetryOverlay);   // property rebinding: no listener pile-up across opens
-  $("mGo").onclick = async () => {
+    r.addEventListener("change", () => {
+      placeRetryOverlay(true);
+    }));
+
+  $("rCustomSize").addEventListener("change", () => placeRetryOverlay(false));
+
+  const applyCoordInputs = () => {
+    if (!retryImgReady || !img.naturalWidth || !img.naturalHeight) return;
+    const W = img.naturalWidth, H = img.naturalHeight;
+    const n = Math.max(8, Math.min(Number($("rCustomSize").value) || 48, W, H));
+    const nx = Number($("rCustomX").value);
+    const ny = Number($("rCustomY").value);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+    retryCustom = {
+      x: Math.round(Math.max(0, Math.min(W - n, nx))),
+      y: Math.round(Math.max(0, Math.min(H - n, ny))),
+      n,
+      initialized: true,
+    };
+    placeRetryOverlay(false);
+  };
+  $("rCustomX").addEventListener("input", applyCoordInputs);
+  $("rCustomY").addEventListener("input", applyCoordInputs);
+
+  // Zoom toolbar controls.
+  $("rZoomIn").addEventListener("click", () => {
+    if (!retryImgReady) return;
+    const idx = RETRY_ZOOM_STEPS.indexOf(retryZoom);
+    const next = RETRY_ZOOM_STEPS[Math.min(RETRY_ZOOM_STEPS.length - 1, idx + 1)];
+    setRetryZoom(next);
+  });
+  $("rZoomOut").addEventListener("click", () => {
+    if (!retryImgReady) return;
+    const idx = RETRY_ZOOM_STEPS.indexOf(retryZoom);
+    const prev = RETRY_ZOOM_STEPS[Math.max(0, idx - 1)];
+    setRetryZoom(prev);
+  });
+  $("rZoomFit").addEventListener("click", () => setRetryZoom(0));
+  $("rZoomSpot").addEventListener("click", () => {
+    if (!retryImgReady || !retryLastSpot) return;
+    const targetZoom = retryLastSpot.n >= 72 ? 4 : 6;
+    const cx = (retryLastSpot.x + retryLastSpot.n / 2) / img.naturalWidth;
+    const cy = (retryLastSpot.y + retryLastSpot.n / 2) / img.naturalHeight;
+    setRetryZoom(targetZoom, { x: cx, y: cy });
+  });
+
+  // Ctrl/Cmd + wheel over the preview stage zooms around the pointer.
+  stage.addEventListener("wheel", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || !retryImgReady || !img.naturalWidth) return;
+    e.preventDefault();
+    const r = img.getBoundingClientRect();
+    const fx = r.width ? Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) : 0.5;
+    const fy = r.height ? Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) : 0.5;
+    const idx = RETRY_ZOOM_STEPS.indexOf(retryZoom);
+    const nextIdx = e.deltaY < 0
+      ? Math.min(RETRY_ZOOM_STEPS.length - 1, idx + 1)
+      : Math.max(0, idx - 1);
+    setRetryZoom(RETRY_ZOOM_STEPS[nextIdx], { x: fx, y: fy });
+  }, { passive: false });
+
+  // Arrow keys nudge the custom spot by 1 px (Shift + Arrow = 10 px).
+  dlg.addEventListener("keydown", (e) => {
+    const mode = document.querySelector('input[name="rmarkmode"]:checked');
+    if (!mode || mode.value !== "custom" || !retryImgReady) return;
+    const tag = e.target && e.target.tagName;
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    const step = e.shiftKey ? 10 : 1;
+    let dx = 0, dy = 0;
+    if (e.key === "ArrowLeft") dx = -step;
+    else if (e.key === "ArrowRight") dx = step;
+    else if (e.key === "ArrowUp") dy = -step;
+    else if (e.key === "ArrowDown") dy = step;
+    else return;
+    e.preventDefault();
+    const W = img.naturalWidth, H = img.naturalHeight;
+    initCustomSpotIfNeeded(W, H);
+    retryCustom = {
+      x: Math.max(0, Math.min(W - retryCustom.n, retryCustom.x + dx)),
+      y: Math.max(0, Math.min(H - retryCustom.n, retryCustom.y + dy)),
+      n: retryCustom.n,
+      initialized: true,
+    };
+    placeRetryOverlay(false);
+  });
+
+  dlg.addEventListener("close", () => {
+    setRetryZoom(0);
+  });
+
+  const pickAt = (e) => {
+    const mode = document.querySelector('input[name="rmarkmode"]:checked');
+    if (!mode || mode.value !== "custom") return;
+    if (!retryImgReady || !img.naturalWidth || !img.naturalHeight) return;
+    const r = img.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const px = (e.clientX - r.left) / r.width * img.naturalWidth;
+    const py = (e.clientY - r.top) / r.height * img.naturalHeight;
+    const sizeChoice = Number($("rCustomSize").value) || 48;
+    retryCustom = {
+      ...clampCustomSpot(px, py, sizeChoice, img.naturalWidth, img.naturalHeight),
+      initialized: true,
+    };
+    placeRetryOverlay(false);
+  };
+
+  let picking = false;
+  wrap.addEventListener("pointerdown", (e) => {
+    const mode = document.querySelector('input[name="rmarkmode"]:checked');
+    if (!mode || mode.value !== "custom") return;
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    picking = true;
+    wrap.setPointerCapture(e.pointerId);
+    pickAt(e);
+  });
+  wrap.addEventListener("pointermove", (e) => {
+    if (!picking) return;
+    pickAt(e);
+  });
+  const endPick = () => { picking = false; };
+  wrap.addEventListener("pointerup", endPick);
+  wrap.addEventListener("pointercancel", endPick);
+
+  $("mGo").addEventListener("click", async () => {
+    if (!retryCtx) return;
+    const { jobId, fileIndex, file } = retryCtx;
+    const errEl = $("manualErr");
+    errEl.hidden = true;
+    errEl.textContent = "";
+
+    const btn = $("mGo");
+    btn.disabled = true;
+    btn.textContent = "Trying…";
+    const reenable = (msg) => {
+      if (!offline) btn.disabled = false;
+      btn.textContent = "Try again";
+      if (msg) {
+        errEl.textContent = msg;
+        errEl.hidden = false;
+      }
+    };
+
+    const mode = document.querySelector('input[name="rmarkmode"]:checked').value;
+    let customRect = null;
+    if (mode === "custom") {
+      if (!retryImgReady || !img.naturalWidth || !img.naturalHeight) {
+        reenable("Wait for the preview image to load before placing a custom spot.");
+        return;
+      }
+      initCustomSpotIfNeeded(img.naturalWidth, img.naturalHeight);
+      customRect = [
+        Math.max(0, Math.round(retryCustom.x)),
+        Math.max(0, Math.round(retryCustom.y)),
+        Math.max(8, Math.round(retryCustom.n)),
+        Math.max(8, Math.round(retryCustom.n)),
+      ];
+    }
+
     let blob;
-    $("mGo").disabled = true; $("mGo").textContent = "Trying…";
-    const reenable = () => { $("mGo").disabled = false; $("mGo").textContent = "Try again"; };
     try {
       const r = await jfetch(api(`/api/jobs/${jobId}/files/${fileIndex}/image?kind=original`));
-      if (!r.ok) { reenable(); return; }        // e.g. the orig vanished; the row shows it
+      if (!r.ok) {
+        reenable(await readErrorMessage(r, "Could not load the original image for retry."));
+        return;
+      }
       blob = await r.blob();
-    } catch (e) { reenable(); return; }
-    // Same inheritances as the main form (an earlier round dropped
-    // keepProvenance here, silently stripping metadata on retried files).
-    const o = Object.assign(modeOptions("rmarkmode"), {
-      denoise: $("denoise").value, keepProvenance: $("keepprov").checked });
+    } catch (e) {
+      reenable("Could not reach wmr to load the original image.");
+      return;
+    }
+
+    const o = Object.assign(modeOptions("rmarkmode", customRect), {
+      denoise: $("rdenoise").value,
+      keepProvenance: $("keepprov").checked,
+    });
     const fd = new FormData();
-    fd.append("files", blob, fileName);
+    fd.append("files", blob, file.name);
     fd.append("options", JSON.stringify(o));
+
     try {
       const r = await jfetch(api("/api/jobs"), { method: "POST", body: fd });
-      if (!r.ok) { alert(((await r.json()).error || {}).message || "upload rejected"); reenable(); return; }
-    } catch (e) { reenable(); return; }
+      if (!r.ok) {
+        reenable(await readErrorMessage(r, "Upload rejected."));
+        return;
+      }
+    } catch (e) {
+      reenable("Upload failed because wmr could not be reached.");
+      return;
+    }
     $("manual").close();
-    await refreshJobs(); startPolling();
-  };
-  $("mCancel").onclick = () => $("manual").close();
-  $("manual").showModal();
+    await refreshJobs();
+    startPolling();
+  });
 }
+
+function openRetry(jobId, fileIndex, file) {
+  retryCtx = { jobId, fileIndex, file };
+  retryCustom = { x: 0, y: 0, n: 48, initialized: false };
+  retryLastSpot = null;
+
+  $("manualTitle").textContent = file.name;
+  $("manualErr").hidden = true;
+  $("manualErr").textContent = "";
+  $("mGo").disabled = false;
+  $("mGo").textContent = "Try again";
+
+  if (file.outcome === "removed") {
+    $("manualIntro").textContent =
+      "Re-run this image with a different watermark spot or cleanup setting. " +
+      "The dashed outline shows where your choice will erase.";
+    $("manualSub").hidden = true;
+    $("manualFooterNote").hidden = true;
+  } else {
+    $("manualIntro").textContent =
+      "No watermark was found in this file. If you can spot a diamond-shaped " +
+      "mark in the bottom-right corner, say which it looks like and we will try again. " +
+      "The dashed outline shows where your choice will erase.";
+    $("manualSub").hidden = false;
+    $("manualFooterNote").hidden = false;
+  }
+
+  document.querySelector('input[name="rmarkmode"][value="usual"]').checked = true;
+  $("rdenoise").value = $("denoise").value;
+  $("rCustomSizeWrap").hidden = true;
+  $("rCustomX").value = "";
+  $("rCustomY").value = "";
+  $("rOvl").hidden = true;
+
+  const img = $("rImg");
+  const origUrl = api(`/api/jobs/${jobId}/files/${fileIndex}/image?kind=original`);
+  const sameImg = img.getAttribute("src") === origUrl && img.complete && img.naturalWidth > 0;
+  retryImgReady = sameImg;
+  setRetryZoom(0);
+
+  $("manual").showModal();
+
+  if (sameImg) {
+    placeRetryOverlay();
+    setRetryZoom(0);
+  } else {
+    img.src = origUrl;
+  }
+}
+
 init();

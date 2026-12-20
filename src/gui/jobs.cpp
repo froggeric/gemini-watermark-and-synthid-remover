@@ -121,12 +121,24 @@ GuiFile JobManager::process_file(GuiFile& f, const JobOptions& o, const fs::path
     f.bbox = r.bbox; f.score = r.score;
     // NB: geometry_source reflects the V2 geometry search even when the V1 fallback performed the removal.
     f.geometry_source = r.geometry_source; f.variant = r.variant; f.forced = r.forced;
-    // Forced rows carry no bbox (no search ran), so record the mark size the
-    // engine's own size rule erased; the UI reports it (and positions its
-    // preview overlay) without hot-loading the original.
+    f.passes = r.passes;
+    f.effective_passes = r.effective_passes;
+    f.residual_cleaned = r.residual_cleaned;
+    // Forced rows carry no detection bbox (no search ran), so compute the exact
+    // erased position and size from the engine's model geometry rule.
     if (r.forced) {
-        const bool large = img.cols > 1024 && img.rows > 1024;
-        f.mark_size = (r.variant == "V1") ? (large ? 96 : 48) : (large ? 96 : 36);
+        const WatermarkVariant active =
+            (r.variant == "V1") ? WatermarkVariant::V1 : WatermarkVariant::V2;
+        const WatermarkPosition cfg = get_watermark_config(img.cols, img.rows, active);
+        f.mark_size = cfg.logo_size;
+        if (!f.bbox.has_value()) {
+            const cv::Point pos = cfg.get_position(img.cols, img.rows);
+            if (pos.x >= 0 && pos.y >= 0 &&
+                pos.x + cfg.logo_size <= img.cols &&
+                pos.y + cfg.logo_size <= img.rows) {
+                f.bbox = cv::Rect(pos.x, pos.y, cfg.logo_size, cfg.logo_size);
+            }
+        }
     }
     f.has_clean = true;
     return f;

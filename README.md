@@ -264,11 +264,18 @@ installation, no separate app; the interface ships inside the binary.
 
 ![Choosing which watermark to remove](docs/screenshots/gui-advanced.png)
 
-- Drag and drop images (PNG, JPEG, WebP); they are processed in order and each
-  result can be compared side by side and downloaded, with the mark's size and
-  how its spot was chosen reported per file. When no watermark is found,
-  "Retry with a hint" shows the original with the chosen diamond previewed at
-  its standard position, then tries again.
+- Drag and drop, browse, or paste (`Cmd+V`/`Ctrl+V`) images (PNG, JPEG, WebP);
+  they are processed in order with live progress, per-file details (mark size,
+  placement method, and multi-pass / halo-cleanup telemetry when triggered),
+  individual downloads, and one-click **Download all (N)** ZIP download for
+  multi-file batches.
+- **Compare** opens a before/after modal with a draggable split divider,
+  zoom-to-mark with pinned controls and viewport-scaled slider precision, and
+  **Hold to peek Original**.
+- **Retry with a hint** (for no-watermark rows) and **Retry…** (for any row or
+  from Compare) open a zoomable preview (`Fit` up to `800%` + **Zoom to spot**)
+  with preset overlays, a per-retry residual cleanup picker, and a **Custom
+  spot** mode with click/drag placement and 1 px `X`/`Y` / arrow-key nudging.
 
 - The page talks only to the local server; it makes zero external requests.
 - Like the CLI, wmr itself checks GitHub once per 24 hours for a newer
