@@ -34,7 +34,7 @@ jobs:
           ONLY_LEG: ${{ github.event.inputs.only_leg }}
         run: |
           set -euo pipefail
-          full='[ {"leg":"macos-arm64","os":"macos-14","artifact":"wmr-macos-arm64","binary":"build/wmr","macos_arch":"arm64","vcpkg_triplet":"arm64-osx","enable_migan":true}, {"leg":"macos-x86_64","os":"macos-14","artifact":"wmr-macos-x86_64","binary":"build/wmr","macos_arch":"x86_64","vcpkg_triplet":"x64-osx","enable_migan":true}, {"leg":"linux","os":"ubuntu-latest","artifact":"wmr-linux-x86_64","binary":"build/wmr","vcpkg_triplet":"x64-linux","enable_migan":true}, {"leg":"windows","os":"windows-latest","artifact":"wmr-windows-x86_64","binary":"build/wmr.exe","vcpkg_triplet":"x64-windows-static","enable_migan":true} ]'
+          full='[ {"leg":"macos-arm64","os":"macos-15","artifact":"wmr-macos-arm64","binary":"build/wmr","macos_arch":"arm64","vcpkg_triplet":"arm64-osx","enable_migan":true}, {"leg":"macos-x86_64","os":"macos-15","artifact":"wmr-macos-x86_64","binary":"build/wmr","macos_arch":"x86_64","vcpkg_triplet":"x64-osx","enable_migan":true}, {"leg":"linux","os":"ubuntu-latest","artifact":"wmr-linux-x86_64","binary":"build/wmr","vcpkg_triplet":"x64-linux","enable_migan":true}, {"leg":"windows","os":"windows-latest","artifact":"wmr-windows-x86_64","binary":"build/wmr.exe","vcpkg_triplet":"x64-windows-static","enable_migan":true} ]'
           if [ -z "$ONLY_LEG" ] || [ "$ONLY_LEG" = "all" ]; then
             picked="$full"
           else
