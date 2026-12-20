@@ -26,6 +26,9 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#    define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#  endif
 #  define WMR_FILENO_STDERR (_fileno(stderr))
 #  define WMR_FILENO_STDOUT (_fileno(stdout))
 #  define WMR_ISATTY(fd) (_isatty(fd) != 0)
@@ -97,6 +100,25 @@ std::string timestamp_now() {
 
 constexpr const char* kBold = "\033[1m";
 constexpr const char* kReset = "\033[0m";
+
+// Enable Windows virtual-terminal ANSI processing on `f` when attached to a
+// console so bold escape sequences render instead of printing literal `^[[1m`
+// in cmd.exe. Returns false if VT processing is unavailable so callers omit
+// ANSI escapes rather than emitting raw control codes.
+bool progress_supports_color(bool tty, FILE* f) {
+    if (!tty) return false;
+#ifdef _WIN32
+    HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(f)));
+    if (h == INVALID_HANDLE_VALUE || h == nullptr) return false;
+    DWORD mode = 0;
+    if (!GetConsoleMode(h, &mode)) return false;
+    if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0) return true;
+    return SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+#else
+    (void)f;
+    return true;
+#endif
+}
 
 // Render `text` bold when `color` is on; plain text otherwise.
 std::string bold_if(bool color, const std::string& text) {
@@ -338,6 +360,7 @@ struct ProgressReporter::Impl {
     std::string unit;
     FILE* file = stderr;
     bool tty = false;
+    bool color = false;
     int64_t throttle_ms = 66;
     std::chrono::steady_clock::time_point start;
     std::chrono::steady_clock::time_point last_sample_time;
@@ -371,6 +394,7 @@ ProgressReporter::ProgressReporter(std::string label, int total, std::string uni
     pimpl_->unit = std::move(unit);
     pimpl_->file = stream_file(s);
     pimpl_->tty = progress_is_tty(s);
+    pimpl_->color = progress_supports_color(pimpl_->tty, pimpl_->file);
     pimpl_->throttle_ms = throttle_ms;
     auto now = std::chrono::steady_clock::now();
     pimpl_->start = now;
@@ -404,7 +428,7 @@ ProgressReporter::ProgressReporter(std::string label, int total, std::string uni
                 double eta_val = impl->est.eta_available()
                     ? std::max(0.0, remaining_units * ewma) : 0.0;
                 std::string line = build_discrete_line(
-                    /*color=*/true, impl->label, impl->prev_done, impl->total,
+                    impl->color, impl->label, impl->prev_done, impl->total,
                     progress_frac, impl->est, eta_val, impl->unit, impl->last_extra);
                 std::fputc('\r', impl->file);
                 std::fputs(line.c_str(), impl->file);
@@ -518,7 +542,7 @@ void ProgressReporter::update(int done, const std::string& extra) {
     double progress_frac = (p.total > 0) ? static_cast<double>(done) / p.total : 1.0;
     int remaining = (p.total > 0) ? (p.total - done) : 0;
     double eta_val = p.est.eta_seconds(remaining);
-    std::string line = build_discrete_line(p.tty, p.label, done, p.total,
+    std::string line = build_discrete_line(p.color, p.label, done, p.total,
                                            progress_frac, p.est, eta_val,
                                            p.unit, extra);
 
@@ -571,7 +595,7 @@ void ProgressReporter::finish(const std::string& summary) {
     }
     double progress_frac = 1.0;  // finish() always renders the full bar
     double eta_val = 0.0;
-    std::string line = build_discrete_line(p.tty, p.label,
+    std::string line = build_discrete_line(p.color, p.label,
                                            p.total > 0 ? p.total : p.prev_done,
                                            p.total, progress_frac, p.est,
                                            eta_val, p.unit, summary);
@@ -598,6 +622,7 @@ struct ByteProgress::Impl {
     uint64_t total = 0;
     FILE* file = stderr;
     bool tty = false;
+    bool color = false;
     int64_t throttle_ms = 500;
     std::chrono::steady_clock::time_point last_print_time;
     uint64_t last_bytes = 0;
@@ -616,6 +641,7 @@ ByteProgress::ByteProgress(std::string label, uint64_t total_bytes,
     pimpl_->total = total_bytes;
     pimpl_->file = stream_file(s);
     pimpl_->tty = progress_is_tty(s);
+    pimpl_->color = progress_supports_color(pimpl_->tty, pimpl_->file);
     pimpl_->throttle_ms = throttle_ms;
     auto now = std::chrono::steady_clock::now();
     pimpl_->last_print_time = now;
@@ -659,7 +685,7 @@ bool ByteProgress::update(uint64_t done) {
         // row cannot be rewritten by \r (it survives above the cursor), which
         // reads as one new line per refresh.
         std::string line = format_byte_line(p.label, done, p.total, p.rate.rate_per_sec(),
-                                            /*bold=*/true, terminal_width(p.file),
+                                            /*bold=*/p.color, terminal_width(p.file),
                                             p.rate.full_window());
         std::fputc('\r', p.file);
         std::fputs(line.c_str(), p.file);
@@ -708,7 +734,7 @@ void ByteProgress::finish() {
         return;
     }
     std::string line = format_byte_line(p.label, p.last_bytes, p.total, p.rate.rate_per_sec(),
-                                        /*bold=*/p.tty,
+                                        /*bold=*/p.color,
                                         p.tty ? terminal_width(p.file) : 0,
                                         p.rate.full_window());
     if (p.tty) {
@@ -734,12 +760,13 @@ Stage::Stage(int index, int total, std::string name, std::string note,
     if (!progress_enabled()) return;
     FILE* file = stream_file(s);
     bool tty = progress_is_tty(s);
+    bool color = progress_supports_color(tty, file);
     std::string prefix;
     if (total > 0) {
         prefix = fmt::format("[{}/{}] ", index, total);
     }
     std::string body = prefix + name;
-    if (tty) body = bold_if(true, body);
+    if (color) body = bold_if(true, body);
     if (!note.empty()) body += "  (" + note + ")";
     if (tty) {
         // Clean header line on a terminal (no timestamp).

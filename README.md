@@ -384,7 +384,7 @@ cmake -B build -S . -GNinja
 cmake --build build
 ```
 
-To match the release binaries (AI denoise, MI-GAN, SynthID regen, CoreML SD), set `WMR_AI_MIGAN=1 WMR_AI_DENOISE=1 scripts/build.sh` on macOS (also install `vulkan-volk`, `vulkan-loader`, `vulkan-headers`, `molten-vk`). Tests: `ctest --test-dir build --output-on-failure`.
+To match the release binaries (AI denoise, MI-GAN, SynthID regen, CoreML SD), set `WMR_AI_MIGAN=1 WMR_AI_DENOISE=1 scripts/build.sh` on macOS (also install `vulkan-volk`, `vulkan-loader`, `vulkan-headers`, `molten-vk`). SynthID regen defaults to a portable CPU baseline (`WMR_REGEN_PORTABLE=ON`: AVX2/FMA on x86_64 without AVX-512, ARMv8.2+dotprod+fp16 on arm64); pass `-DWMR_REGEN_PORTABLE=OFF` for a host-native local build. Tests: `ctest --test-dir build --output-on-failure`.
 
 See [`CLAUDE.md`](CLAUDE.md) for the full build matrix, platform quirks, and the design notes behind each watermark path, and [`CHANGELOG.md`](CHANGELOG.md) for version history.
 

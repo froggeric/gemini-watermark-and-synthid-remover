@@ -41,6 +41,10 @@ set(LIB_SOURCES
 
 add_executable(wmr_tests ${TEST_SOURCES} ${LIB_SOURCES})
 
+if(MSVC)
+    target_compile_definitions(wmr_tests PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+
 target_include_directories(wmr_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/assets

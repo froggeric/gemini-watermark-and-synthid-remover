@@ -500,8 +500,7 @@ bool Regenerator::initialize(const RegenConfig& cfg) {
     cp.backend    = backend;           // "" = auto (GPU -> CPU); const char* literal, never null
     cp.flash_attn = true;              // safe on every backend (auto-fallback where unsupported)
     {
-        Stage load_stage(m_impl->load_stage_idx, m_impl->stage_total,
-                         "Loading model", "one-time first run");
+        Stage load_stage(m_impl->load_stage_idx, m_impl->stage_total, "Loading model");
         m_impl->ctx = new_sd_ctx(&cp);
     }
     // Resolve the backend label for the tile-line extra + recap. b is the resolved

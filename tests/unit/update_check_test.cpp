@@ -1,5 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
-#include <unistd.h>  // POSIX getpid() (test target is mac/linux; not a Windows leg)
+#ifdef _WIN32
+#include <process.h>
+#define getpid _getpid
+#else
+#include <unistd.h>  // POSIX getpid()
+#endif
 
 #ifdef WMR_UPDATE_CHECK
 #include "core/update_check.hpp"

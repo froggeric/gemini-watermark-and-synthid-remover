@@ -10,6 +10,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Nothing yet.
 
+## [1.18.2] - 2026-12-20
+
+### Fixed
+
+- **Windows & Linux SynthID regen crash on CPUs without AVX-512 (issues #6, #7, #8):** Added `WMR_REGEN_PORTABLE` (`ON` by default) to disable `GGML_NATIVE` and compile `ggml-cpu` with a portable AVX2 (`x86-64-v3`: SSE4.2, AVX, AVX2, FMA, F16C, BMI2; no AVX-512) baseline on x86_64 and `armv8.2-a+dotprod+fp16` (Apple M1 baseline) on arm64. Previously, release builds inherited the CI runner's host ISA (`/arch:AVX512` on Windows, `-march=native` on Linux), causing `STATUS_ILLEGAL_INSTRUCTION` (`0xC000001D`) / `SIGILL` during model loading on consumer CPUs without AVX-512. Added a CI guard in `.github/workflows/release.yml` verifying `ggml-cpu` Ninja rules never emit AVX-512 or host-native flags.
+- **Windows MSVC source-build compatibility (issue #8):** Defined `NOMINMAX` for MSVC in `CMakeLists.txt` and `tests/CMakeLists.txt` (plus header guards and parenthesized `(std::numeric_limits<unsigned>::max)()` in `src/core/update_check.cpp`) so `<curl/curl.h>` / `<windows.h>` no longer collides with `std::numeric_limits::max()`. Guarded `<unistd.h>` with `#ifdef _WIN32` (`<process.h>` + `_getpid`) in `tests/unit/update_check_test.cpp` so the test target builds cleanly on Windows.
+- **Windows console ANSI formatting (issue #7) & stage label:** Enabled `ENABLE_VIRTUAL_TERMINAL_PROCESSING` on Windows console handles in `src/cli/progress.cpp` and `src/core/update_check.cpp` (falling back to plain text if unsupported instead of printing literal `^[[1m` codes), and removed the misleading `"one-time first run"` subtitle from cached sdcpp `Loading model` runs in `src/core/regenerator.cpp`.
+
 ## [1.18.1] - 2026-12-20
 
 ### Added

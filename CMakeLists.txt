@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(wmr VERSION 1.18.1 LANGUAGES CXX)
+project(wmr VERSION 1.18.2 LANGUAGES CXX)
 
 # Objective-C++ is needed for the macOS-only .mm sources (MI-GAN CoreML, CoreML SDXL).
 # Enable it once, up front, only on Apple so Linux/Windows never try to locate an
@@ -129,7 +129,7 @@ elseif(UNIX)
     target_link_options(${PROJECT_NAME} PRIVATE -static-libgcc -static-libstdc++)
 elseif(MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /W4 /utf-8)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
     if(VCPKG_TARGET_TRIPLET MATCHES "static")
         # Static CRT (/MT) for the project AND subprojects (NCNN + glslang via
         # add_subdirectory), so the whole link matches the x64-windows-static
@@ -366,14 +366,49 @@ if(WMR_BUILD_REGEN)
         set(SD_METAL OFF CACHE BOOL "" FORCE)
     endif()
 
-    # macOS cross-arch build (x86_64 on an arm64 host): ggml's GGML_NATIVE host-cpu
-    # probe runs the HOST compiler with -mcpu=native, extracts the HOST flag
-    # (-mcpu=apple-m1), then feeds it to the TARGET x86_64 compile, which the x86_64
-    # compiler rejects ("unknown target CPU 'apple-m1'"). The CPU backend is always
-    # built, so this fires under WMR_REGEN_CPU_ONLY too. Disable the probe whenever
-    # the target arch is not the host arch (set BEFORE sdcpp's add_subdirectory so
-    # ggml's option(GGML_NATIVE ...) inherits it).
-    if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    # Portable ggml-cpu ISA baseline (ON by default): ggml defaults GGML_NATIVE=ON,
+    # which probes the build host CPU (FindSIMD.cmake on MSVC -> /arch:AVX512 on
+    # GitHub Actions runners; -march=native on GCC/Clang). Binaries built with
+    # AVX-512 crash immediately with STATUS_ILLEGAL_INSTRUCTION / SIGILL on any
+    # consumer CPU lacking AVX-512 (GitHub issues #6, #7, #8). Disabling
+    # GGML_NATIVE and pinning an x86-64-v3 (AVX2+FMA+F16C+BMI2) baseline on
+    # x86_64 and ARMv8.2-A+dotprod+fp16 (Apple M1 baseline) on arm64 keeps the
+    # single-binary static build fast and portable across machines. Local source
+    # builders who want host-native instructions (e.g. AVX-512) can opt in via
+    # -DWMR_REGEN_PORTABLE=OFF.
+    option(WMR_REGEN_PORTABLE "Build ggml-cpu with a portable baseline ISA (AVX2 on x86_64, ARMv8.2+dotprod+fp16 on arm64; no AVX-512 / -march=native)" ON)
+    if(WMR_REGEN_PORTABLE)
+        set(GGML_NATIVE      OFF CACHE BOOL "" FORCE)
+        set(GGML_SSE42       ON  CACHE BOOL "" FORCE)
+        set(GGML_AVX         ON  CACHE BOOL "" FORCE)
+        set(GGML_AVX2        ON  CACHE BOOL "" FORCE)
+        set(GGML_BMI2        ON  CACHE BOOL "" FORCE)
+        set(GGML_FMA         ON  CACHE BOOL "" FORCE)
+        set(GGML_F16C        ON  CACHE BOOL "" FORCE)
+        set(GGML_AVX_VNNI    OFF CACHE BOOL "" FORCE)
+        set(GGML_AVX512      OFF CACHE BOOL "" FORCE)
+        set(GGML_AVX512_VBMI OFF CACHE BOOL "" FORCE)
+        set(GGML_AVX512_VNNI OFF CACHE BOOL "" FORCE)
+        set(GGML_AVX512_BF16 OFF CACHE BOOL "" FORCE)
+        set(GGML_AMX_TILE    OFF CACHE BOOL "" FORCE)
+        set(GGML_AMX_INT8    OFF CACHE BOOL "" FORCE)
+        set(GGML_AMX_BF16    OFF CACHE BOOL "" FORCE)
+        set(_wmr_target_arch "${CMAKE_SYSTEM_PROCESSOR}")
+        if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+            set(_wmr_target_arch "${CMAKE_OSX_ARCHITECTURES}")
+        endif()
+        if(_wmr_target_arch MATCHES "^(arm64|aarch64|ARM64)$")
+            set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
+            message(STATUS "Regen: portable CPU baseline -> GGML_NATIVE OFF, ARMv8.2-A+dotprod+fp16")
+        else()
+            message(STATUS "Regen: portable CPU baseline -> GGML_NATIVE OFF, AVX2/FMA/F16C/BMI2 (no AVX-512)")
+        endif()
+    elseif(APPLE AND CMAKE_OSX_ARCHITECTURES)
+        # macOS cross-arch build (x86_64 on an arm64 host): ggml's GGML_NATIVE host-cpu
+        # probe runs the HOST compiler with -mcpu=native, extracts the HOST flag
+        # (-mcpu=apple-m1), then feeds it to the TARGET x86_64 compile, which the x86_64
+        # compiler rejects ("unknown target CPU 'apple-m1'"). Disable the probe whenever
+        # the target arch is not the host arch even when WMR_REGEN_PORTABLE=OFF.
         list(FIND CMAKE_OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}" _wmr_regen_host_arch_idx)
         if(_wmr_regen_host_arch_idx EQUAL -1)
             set(GGML_NATIVE OFF CACHE BOOL "" FORCE)

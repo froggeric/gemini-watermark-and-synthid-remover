@@ -14,15 +14,24 @@
 #include <sstream>
 #include <system_error>
 
-#include <curl/curl.h>
-
 #ifdef _WIN32
-#include <io.h>       // _isatty, _fileno
-#include <cstdio>     // stderr (for _fileno)
+#ifndef NOMINMAX
+#  define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#  define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
+#include <io.h>       // _isatty, _fileno, _get_osfhandle
 #include <process.h>  // _getpid (used by write_cache's PID-suffixed temp)
 #else
 #include <unistd.h>   // getpid, STDERR_FILENO
 #endif
+
+#include <curl/curl.h>
 
 namespace wmr {
 
@@ -96,7 +105,7 @@ std::optional<std::array<unsigned, 3>> parse_version(std::string_view s) {
         //     to 1215751683 and the overflow test would fail).
         //   - On 32-bit / LLP64 where unsigned long is 32-bit, 99999999999 trips
         //     ERANGE (strtoul saturates at ULONG_MAX); the errno branch catches it.
-        if (errno == ERANGE || n > static_cast<unsigned long>(std::numeric_limits<unsigned>::max()))
+        if (errno == ERANGE || n > static_cast<unsigned long>((std::numeric_limits<unsigned>::max)()))
             return std::nullopt;
         // strtoul parses the numeric PREFIX and stops at the first non-digit, which is
         // how a pre-release suffix is dropped ("2-rc1" -> 2). That is intended; we do
@@ -141,9 +150,21 @@ bool color_enabled_for(bool is_tty, const char* no_color, const char* term) {
 }
 
 bool color_enabled() {
-    return color_enabled_for(stderr_is_tty(),
-                             std::getenv("NO_COLOR"),
-                             std::getenv("TERM"));
+    if (!color_enabled_for(stderr_is_tty(),
+                           std::getenv("NO_COLOR"),
+                           std::getenv("TERM"))) {
+        return false;
+    }
+#ifdef _WIN32
+    HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stderr)));
+    if (h == INVALID_HANDLE_VALUE || h == nullptr) return false;
+    DWORD mode = 0;
+    if (!GetConsoleMode(h, &mode)) return false;
+    if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0) return true;
+    return SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+#else
+    return true;
+#endif
 }
 
 namespace {

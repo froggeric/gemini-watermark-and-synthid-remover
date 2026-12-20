@@ -115,7 +115,7 @@ jobs:
       - name: Configure (macOS)
         if: runner.os == 'macOS'
         run: |
-          ARGS="-DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DWMR_BUILD_TESTS=OFF -DWMR_BUILD_AI_DENOISE=ON -DWMR_BUILD_AI_MIGAN=${{ matrix.enable_migan }} -DWMR_BUILD_REGEN=ON -DVCPKG_MANIFEST_FEATURES=ai-denoise;regen -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} -DCMAKE_TOOLCHAIN_FILE=${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
+          ARGS="-DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DWMR_BUILD_TESTS=OFF -DWMR_BUILD_AI_DENOISE=ON -DWMR_BUILD_AI_MIGAN=${{ matrix.enable_migan }} -DWMR_BUILD_REGEN=ON -DWMR_REGEN_PORTABLE=ON -DVCPKG_MANIFEST_FEATURES=ai-denoise;regen -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} -DCMAKE_TOOLCHAIN_FILE=${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
           if [ "${{ matrix.macos_arch }}" = "x86_64" ]; then
             # Cross-compile Intel on Apple Silicon. NCNN's simplevk does STATIC
             # Vulkan linkage on APPLE and needs a build-time libvulkan; there is
@@ -144,7 +144,7 @@ jobs:
             -DWMR_BUILD_TESTS=OFF \
             -DWMR_BUILD_AI_DENOISE=ON \
             -DWMR_BUILD_AI_MIGAN=ON \
-            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON \
+            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON -DWMR_REGEN_PORTABLE=ON \
             -DVCPKG_MANIFEST_FEATURES="ai-denoise;regen" \
             -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} \
             -DCMAKE_TOOLCHAIN_FILE=${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
@@ -168,7 +168,7 @@ jobs:
             -DWMR_BUILD_TESTS=OFF ^
             -DWMR_BUILD_AI_DENOISE=ON ^
             -DWMR_BUILD_AI_MIGAN=ON ^
-            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON ^
+            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON -DWMR_REGEN_PORTABLE=ON ^
             -DVCPKG_MANIFEST_FEATURES="ai-denoise;regen" ^
             -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} ^
             -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
@@ -177,6 +177,25 @@ jobs:
       - name: Build
         if: runner.os != 'Windows'
         run: cmake --build build --config ${{ env.BUILD_TYPE }}
+
+      - name: Verify portable ggml-cpu ISA (no AVX-512 or -march/-mcpu=native)
+        # Regression guard for GitHub issues #6, #7, #8: ensure ggml-cpu was
+        # configured with GGML_NATIVE=OFF and without host-native or AVX-512
+        # flags (which crash on non-AVX-512 consumer CPUs). Checks both
+        # CMakeCache.txt and the actual ggml-cpu Ninja compile rules (NCNN's
+        # runtime-dispatched *_avx512.cpp files are unaffected).
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -q "^GGML_NATIVE:BOOL=OFF$" build/CMakeCache.txt
+          grep -q "^GGML_AVX512:BOOL=OFF$" build/CMakeCache.txt
+          GGML_FLAGS="$(awk '/^build .*ggml-cpu\.dir/{in_ggml=1; next} /^build /{in_ggml=0} in_ggml && /(FLAGS|DEFINES) =/{print}' build/build.ninja)"
+          test -n "$GGML_FLAGS"
+          if printf '%s\n' "$GGML_FLAGS" | grep -qiE "(/arch:AVX512|-mavx512|GGML_AVX512|-march=native|-mcpu=native)"; then
+            echo "FAIL: non-portable SIMD flags found in ggml-cpu build rules:"
+            printf '%s\n' "$GGML_FLAGS" | head -n 5
+            exit 1
+          fi
 
       - name: AI denoise smoke (CPU path + clean teardown)
         # Forces no ICD so NCNN falls back to CPU (runners' GPUs can't run
