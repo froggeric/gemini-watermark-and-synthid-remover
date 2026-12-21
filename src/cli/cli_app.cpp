@@ -4,6 +4,7 @@
 #include "core/watermark_engine.hpp"
 #include "core/types.hpp"
 #include "core/still_remove.hpp"
+#include "core/macos_bundle.hpp"
 #include "core/update_check.hpp"
 #include "metadata/provenance.hpp"
 #ifdef WMR_BUILD_REGEN
@@ -892,6 +893,23 @@ int run_cli(int argc, char* argv[]) {
         "Process directories recursively");
     add_common(metadata_cmd);
 
+    // --- install-cli / uninstall-cli (macOS PATH symlink management) ---
+    bool cli_link_force = false;
+    auto* install_cli_cmd = app.add_subcommand(
+        "install-cli",
+        "Install or update the /usr/local/bin/wmr CLI symlink (macOS)");
+    install_cli_cmd->add_flag(
+        "-f,--force", cli_link_force,
+        "Overwrite an existing non-wmr file/symlink or allow linking from a non-standard path");
+
+    bool cli_unlink_force = false;
+    auto* uninstall_cli_cmd = app.add_subcommand(
+        "uninstall-cli",
+        "Remove the /usr/local/bin/wmr CLI symlink (macOS)");
+    uninstall_cli_cmd->add_flag(
+        "-f,--force", cli_unlink_force,
+        "Remove /usr/local/bin/wmr even if it does not point to wmr.app");
+
     // --- gui ---
     // The local web UI. Registered UNCONDITIONALLY (even on GUI-free builds)
     // so `wmr gui` there can print the GUI-free message + exit 2 at dispatch
@@ -921,6 +939,32 @@ int run_cli(int argc, char* argv[]) {
             return 1;
         }
         return app.exit(e);
+    }
+
+    if (app.got_subcommand(install_cli_cmd)) {
+        const auto st = wmr::current_cli_link_status();
+        if (st.in_app_bundle && st.location == wmr::AppLocation::Other) {
+            std::cerr << "Warning: " << st.bundle_path.string()
+                      << " is outside /Applications and ~/Applications. Moving the app later "
+                         "will break the CLI symlink.\n";
+        }
+        const auto res = wmr::install_cli_link(cli_link_force, /*allow_gui_auth=*/false);
+        if (res.ok) {
+            std::cout << res.message << "\n";
+            return 0;
+        }
+        std::cerr << res.message << "\n";
+        return 1;
+    }
+
+    if (app.got_subcommand(uninstall_cli_cmd)) {
+        const auto res = wmr::uninstall_cli_link(cli_unlink_force, /*allow_gui_auth=*/false);
+        if (res.ok) {
+            std::cout << res.message << "\n";
+            return 0;
+        }
+        std::cerr << res.message << "\n";
+        return 1;
     }
 
     // GUI dispatch (Task 6): an EARLY return, before the mode determination

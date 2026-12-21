@@ -10,6 +10,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Nothing yet.
 
+## [1.19.0] - 2026-12-21
+
+### Added
+
+- **Proper macOS `wmr.app` bundle & stapled `.dmg` distribution:** macOS releases now ship as signed, Apple-notarised, and stapled `wmr.app` bundles inside signed, notarised, and stapled disk images (`wmr-macos-arm64.dmg` and `wmr-macos-x86_64.dmg`) with an `Applications` drag shortcut and native `wmr.icns` icon. Both `wmr.app` and the `.dmg` pass `spctl --assess --type execute` (`Notarized Developer ID`) and `xcrun stapler validate`, so macOS Gatekeeper opens `wmr.app` from Finder with no warnings (online or offline).
+- **Opt-in macOS CLI symlink management (`wmr install-cli` / `wmr uninstall-cli` & Web UI controls):** Added explicit commands to install, update, or safely remove `/usr/local/bin/wmr` pointing to `wmr.app/Contents/MacOS/wmr`, with guardrails against linking from a mounted DMG or Gatekeeper App Translocation path and against overwriting unrelated binaries. The Web UI now displays a dismissible notice when `wmr.app` is launched outside `/Applications` / `~/Applications` and provides opt-in install/update/remove CLI link buttons in the footer when running from Applications.
+
+### Fixed
+
+- **macOS Gatekeeper rejection on downloaded packages:** Eliminated the unsigned `wmr` bash launcher script on Apple Silicon by configuring `VK_ICD_FILENAMES` / `VK_LAYER_PATH` inside `main()` on macOS (resolving canonical symlink paths cleanly), bundling `MoltenVK_icd.json` and `libvulkan`/`libMoltenVK` under `wmr.app/Contents/Frameworks/` with clean `@rpath` install IDs and `0644` permissions, resolving `migan_512_places2_fp16.mlpackage` from `Contents/Resources/`, and stripping macOS LaunchServices `-psn_*` arguments on Finder launch.
+
 ## [1.18.2] - 2026-12-20
 
 ### Fixed

@@ -12,7 +12,10 @@ Run after changing the mask or the design constants:
     python3 scripts/make_icon.py
 """
 import pathlib
+import shutil
 import struct
+import subprocess
+import tempfile
 import zlib
 
 import cv2
@@ -176,6 +179,26 @@ def main():
                        ("favicon-32.png", 32), ("apple-touch-icon.png", 180)]:
         n = write_png(OUT / name, render(size, mask))
         print(f"wrote {OUT/name} ({n} bytes, {size}x{size})")
+
+    # macOS .app icon (.icns) built via Apple's iconutil when available.
+    if shutil.which("iconutil"):
+        icns_out = ROOT / "assets" / "wmr.icns"
+        with tempfile.TemporaryDirectory() as td:
+            iconset = pathlib.Path(td) / "wmr.iconset"
+            iconset.mkdir()
+            cache = {}
+            for base in (16, 32, 128, 256, 512):
+                for scale in (1, 2):
+                    px = base * scale
+                    if px not in cache:
+                        cache[px] = render(px, mask)
+                    suffix = f"{base}x{base}" + ("@2x" if scale == 2 else "")
+                    write_png(iconset / f"icon_{suffix}.png", cache[px])
+            subprocess.run(
+                ["iconutil", "-c", "icns", str(iconset), "-o", str(icns_out)],
+                check=True,
+            )
+        print(f"wrote {icns_out} ({icns_out.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":

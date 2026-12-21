@@ -56,7 +56,11 @@ fs::path exe_dir() {
     char buf[4096];
 # ifdef __APPLE__
     uint32_t n = sizeof(buf);
-    if (_NSGetExecutablePath(buf, &n) == 0) return fs::path(buf).parent_path();
+    if (_NSGetExecutablePath(buf, &n) == 0) {
+        std::error_code ec;
+        auto canon = fs::weakly_canonical(fs::path(buf), ec);
+        return (ec ? fs::path(buf) : canon).parent_path();
+    }
 # else
     ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     if (n > 0) { buf[n] = 0; return fs::path(buf).parent_path(); }
@@ -123,6 +127,10 @@ fs::path resolve_coreml_models_dir() {
         return fs::path(env_dir);
     }
     fs::path exe = exe_dir();
+    fs::path resources = exe / ".." / "Resources" / "coreml-sdxl";
+    if (fs::exists(resources)) {
+        return resources;
+    }
     fs::path share = exe / ".." / "share" / "wmr" / "coreml-sdxl";
     if (fs::exists(share)) {
         return share;

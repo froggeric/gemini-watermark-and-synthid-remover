@@ -21,6 +21,10 @@
   <p>wmr <span id="updateLatest"></span> is available.
   <a id="updateLink" target="_blank" rel="noreferrer">Release page</a></p>
 </div>
+<div id="locationNotice" hidden>
+  <p id="locationText"></p>
+  <button id="locationDismiss" type="button">Dismiss</button>
+</div>
 <div id="offline" role="alert" hidden>
   <p id="offlineText">wmr has stopped or was restarted; this page can no longer reach it and
   previous results are gone. Restart wmr and open the new URL it prints.</p>
@@ -86,6 +90,14 @@
   <button id="showHidden" type="button" hidden>Show hidden</button>
 </main>
 <footer class="muted">
+  <div id="cliBar" hidden>
+    <span id="cliText"></span>
+    <span id="cliActions">
+      <button id="cliInstall" type="button" hidden>Install CLI command</button>
+      <button id="cliUninstall" type="button" hidden>Remove CLI link</button>
+    </span>
+    <span id="cliMsg" class="err" role="alert" hidden></span>
+  </div>
   <div title="~/.cache/wmr/gui (permissions 0700)">Files are kept temporarily on this
   computer while wmr runs, and deleted when wmr stops (Ctrl-C or the Quit
   button) or at its next start.</div>

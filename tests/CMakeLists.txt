@@ -15,6 +15,7 @@ set(TEST_SOURCES
     unit/png_chunks_test.cpp
     unit/jpeg_markers_test.cpp
     unit/still_remove_test.cpp
+    unit/macos_bundle_test.cpp
     integration/visible_pipeline_test.cpp
 )
 
@@ -29,6 +30,7 @@ set(LIB_SOURCES
     ${CMAKE_SOURCE_DIR}/src/video/geometry_detector.cpp  # VideoReader-free (pure OpenCV); safe for the test link
     ${CMAKE_SOURCE_DIR}/src/detection/still_geometry.cpp  # VideoReader-free (pure OpenCV); safe for the test link
     ${CMAKE_SOURCE_DIR}/src/core/paths.cpp  # ungated; regenerator.cpp (regen mirror block) calls user_cache_dir()
+    ${CMAKE_SOURCE_DIR}/src/core/macos_bundle.cpp  # ungated; macOS .app bundle + CLI symlink logic
     ${CMAKE_SOURCE_DIR}/src/cli/progress.cpp  # ungated; shared by video/remove/batch (always built)
     ${CMAKE_SOURCE_DIR}/src/metadata/provenance.cpp  # ungated; provenance strip (no OpenCV/FFmpeg)
     ${CMAKE_SOURCE_DIR}/src/metadata/png_chunks.cpp   # ungated; pure TU, paths.cpp precedent

@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/macos_bundle.hpp"
 #include "detection/still_geometry.hpp"  // kStillPresetNames
 #include "gui/update.hpp"                // update_info (page's update notice)
 #include "gui/image_sniff.hpp"
@@ -113,6 +114,21 @@ json snapshot_json(const JobSnapshot& s) {
     for (const auto& f : s.files) j["files"].push_back(file_json(f));
     return j;
 }
+
+#ifdef __APPLE__
+std::optional<json> macos_app_json() {
+    const CliLinkStatus st = current_cli_link_status();
+    if (!st.in_app_bundle) return std::nullopt;
+    return json{
+        {"in_applications", st.location == AppLocation::Applications},
+        {"location", app_location_str(st.location)},
+        {"bundle_path", st.bundle_path.string()},
+        {"cli_status", cli_link_state_str(st.state)},
+        {"cli_link", st.link_path.string()},
+        {"cli_target", st.current_target.empty() ? json(nullptr) : json(st.current_target.string())},
+    };
+}
+#endif
 
 // A UI view that is not embedded (pre-Task-7 build state): plain 404.
 void serve_view(httplib::Response& res, std::string_view bytes, std::string_view mime,
@@ -434,8 +450,64 @@ void register_routes(httplib::Server& svr, const std::string& token,
                                        {"latest", u.latest},
                                        {"url", UpdateInfo::url}};
                 }
+#ifdef __APPLE__
+                if (auto ma = macos_app_json()) j["macos_app"] = std::move(*ma);
+#endif
                 res.set_content(j.dump(), "application/json");
             });
+
+    // macOS .app CLI symlink management (opt-in from the Web UI footer).
+    // Never runs automatically; only active when running from a macOS .app bundle.
+    svr.Post(p + "/api/macos/cli-link",
+             [](const httplib::Request& req, httplib::Response& res) {
+#ifndef __APPLE__
+                 (void)req;
+                 send_error(res, 404, "not_applicable",
+                            "CLI link management is only available in the macOS app bundle");
+#else
+                 if (!current_cli_link_status().in_app_bundle) {
+                     send_error(res, 404, "not_applicable",
+                                "CLI link management is only available in the macOS app bundle");
+                     return;
+                 }
+                 std::string action;
+                 try {
+                     auto body = json::parse(req.body);
+                     if (body.is_object() && body.contains("action") && body["action"].is_string()) {
+                         action = body["action"].get<std::string>();
+                     }
+                 } catch (...) {
+                     send_error(res, 400, "invalid_json", "request body must be JSON");
+                     return;
+                 }
+                 if (action != "install" && action != "uninstall") {
+                     send_error(res, 400, "invalid_option",
+                                "action must be \"install\" or \"uninstall\"");
+                     return;
+                 }
+
+                 const CliLinkResult r = (action == "install")
+                     ? install_cli_link(/*force=*/false, /*allow_gui_auth=*/true)
+                     : uninstall_cli_link(/*force=*/false, /*allow_gui_auth=*/true);
+
+                 auto ma = macos_app_json();
+                 if (r.ok) {
+                     json out{{"ok", true}, {"message", r.message}};
+                     if (ma) out["macos_app"] = std::move(*ma);
+                     res.set_content(out.dump(), "application/json");
+                     return;
+                 }
+                 if (r.cancelled) {
+                     json out{{"ok", false}, {"cancelled", true}, {"message", r.message}};
+                     if (ma) out["macos_app"] = std::move(*ma);
+                     res.set_content(out.dump(), "application/json");
+                     return;
+                 }
+                 const int status = (r.code == "conflict" || r.code == "temporary_location" ||
+                                     r.code == "not_in_applications") ? 409 : 500;
+                 send_error(res, status, r.code.empty() ? "cli_link_failed" : r.code, r.message);
+#endif
+             });
 
     svr.Get(p + "/api/jobs", [&jobs](const httplib::Request&, httplib::Response& res) {
         json arr = json::array();  // JobManager::list() is newest-first

@@ -66,7 +66,8 @@ std::string resolve_model_path() {
         env && std::filesystem::exists(env))
         return env;
     const auto dir = exe_dir();
-    for (const auto& p : {dir / "migan_512_places2_fp16.mlpackage",
+    for (const auto& p : {dir / ".." / "Resources" / "migan_512_places2_fp16.mlpackage",
+                          dir / "migan_512_places2_fp16.mlpackage",
                           dir / ".." / "share" / "wmr" / "migan_512_places2_fp16.mlpackage"})
         if (std::filesystem::exists(p)) return p.string();
     return {};

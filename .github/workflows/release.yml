@@ -255,18 +255,19 @@ jobs:
           AC_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
         run: |
           set -euo pipefail
-          mkdir -p dist staging/wmr-macos-arm64
-          ./scripts/bundle_macos_vulkan.sh build/wmr staging/wmr-macos-arm64
-          cp -R assets/migan_512_places2_fp16.mlpackage staging/wmr-macos-arm64/
-          ./scripts/sign_and_notarize_macos.sh staging/wmr-macos-arm64 dist/wmr-macos-arm64.zip
+          VER="$(sed -n 's/^project(wmr VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
+          mkdir -p dist staging
+          ./scripts/package_macos_app.sh build/wmr staging/wmr.app "$VER" 1
+          ./scripts/sign_and_notarize_macos.sh staging/wmr.app dist/wmr-macos-arm64.dmg
 
       - name: Package (macOS arm64, unsigned fallback)
         if: runner.os == 'macOS' && matrix.macos_arch == 'arm64' && env.HAS_CERT == 'false'
         run: |
-          mkdir -p dist staging/wmr-macos-arm64
-          ./scripts/bundle_macos_vulkan.sh build/wmr staging/wmr-macos-arm64
-          cp -R assets/migan_512_places2_fp16.mlpackage staging/wmr-macos-arm64/
-          ditto -c -k --keepParent staging/wmr-macos-arm64 dist/wmr-macos-arm64.zip
+          set -euo pipefail
+          VER="$(sed -n 's/^project(wmr VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
+          mkdir -p dist staging
+          ./scripts/package_macos_app.sh build/wmr staging/wmr.app "$VER" 1
+          ./scripts/create_macos_dmg.sh staging/wmr.app dist/wmr-macos-arm64.dmg "wmr"
 
       - name: Package + sign + notarize (macOS x86_64)
         if: runner.os == 'macOS' && matrix.macos_arch == 'x86_64' && env.HAS_CERT == 'true'
@@ -276,20 +277,19 @@ jobs:
           AC_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
         run: |
           set -euo pipefail
-          mkdir -p dist staging/wmr-macos-x86_64
-          cp build/wmr staging/wmr-macos-x86_64/wmr
-          chmod +x staging/wmr-macos-x86_64/wmr
-          cp -R assets/migan_512_places2_fp16.mlpackage staging/wmr-macos-x86_64/
-          ./scripts/sign_and_notarize_macos.sh staging/wmr-macos-x86_64 dist/wmr-macos-x86_64.zip
+          VER="$(sed -n 's/^project(wmr VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
+          mkdir -p dist staging
+          ./scripts/package_macos_app.sh build/wmr staging/wmr.app "$VER" 0
+          ./scripts/sign_and_notarize_macos.sh staging/wmr.app dist/wmr-macos-x86_64.dmg
 
       - name: Package (macOS x86_64, unsigned fallback)
         if: runner.os == 'macOS' && matrix.macos_arch == 'x86_64' && env.HAS_CERT == 'false'
         run: |
-          mkdir -p dist staging/wmr-macos-x86_64
-          cp build/wmr staging/wmr-macos-x86_64/wmr
-          chmod +x staging/wmr-macos-x86_64/wmr
-          cp -R assets/migan_512_places2_fp16.mlpackage staging/wmr-macos-x86_64/
-          ditto -c -k --keepParent staging/wmr-macos-x86_64 dist/wmr-macos-x86_64.zip
+          set -euo pipefail
+          VER="$(sed -n 's/^project(wmr VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
+          mkdir -p dist staging
+          ./scripts/package_macos_app.sh build/wmr staging/wmr.app "$VER" 0
+          ./scripts/create_macos_dmg.sh staging/wmr.app dist/wmr-macos-x86_64.dmg "wmr"
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -320,47 +320,65 @@ jobs:
         if: runner.os == 'macOS' && matrix.macos_arch == 'arm64'
         run: |
           set -euo pipefail
-          mkdir -p /tmp/verify
-          ditto -x -k dist/wmr-macos-arm64.zip /tmp/verify/
-          ROOT=/tmp/verify/wmr-macos-arm64
-          VK_ICD_FILENAMES=/nonexistent "$ROOT/wmr" remove test-images/2400x1792-test1-gemini.png --denoise ai -o /tmp/verify_out.png
-          # assert native CoreML (no ORT) + the .mlpackage shipped.
-          otool -L "$ROOT/wmr.bin" | grep -i CoreML
-          if otool -L "$ROOT/wmr.bin" | grep -qi onnxruntime; then
+          MNT=/tmp/verify-arm64-dmg
+          mkdir -p "$MNT"
+          trap 'hdiutil detach "$MNT" -force >/dev/null 2>&1 || true' EXIT
+          hdiutil attach dist/wmr-macos-arm64.dmg -mountpoint "$MNT" -nobrowse -readonly
+          APP="$MNT/wmr.app"
+          EXE="$APP/Contents/MacOS/wmr"
+          test -L "$MNT/Applications"
+          test -f "$APP/Contents/Resources/wmr.icns"
+          test -d "$APP/Contents/Resources/migan_512_places2_fp16.mlpackage"
+          test -f "$APP/Contents/Resources/MoltenVK_icd.json"
+          VK_ICD_FILENAMES=/nonexistent "$EXE" remove test-images/2400x1792-test1-gemini.png --denoise ai -o /tmp/verify_out.png
+          # assert native CoreML (no ORT)
+          otool -L "$EXE" | grep -i CoreML
+          if otool -L "$EXE" | grep -qi onnxruntime; then
             echo "fail: onnxruntime is linked (mac build must be CoreML-only)"
             exit 1
           fi
-          test -d "$ROOT/migan_512_places2_fp16.mlpackage"
-          "$ROOT/wmr" video --help > /tmp/vhelp.txt 2>&1 || true
+          "$EXE" video --help > /tmp/vhelp.txt 2>&1 || true
           grep -q -- "--notebooklm-method" /tmp/vhelp.txt
+          "$EXE" --help > /tmp/help.txt 2>&1 || true
+          grep -q "install-cli" /tmp/help.txt
           if [ "$HAS_CERT" = "true" ]; then
-            codesign --verify --strict --verbose=2 "$ROOT/wmr.bin"
-            codesign -dvvvv "$ROOT/wmr.bin" 2>&1 | grep -q "Authority=Developer ID Application"
-            if [ -d "$ROOT/lib" ]; then
-              find "$ROOT/lib" -type f -name '*.dylib' -exec codesign --verify --strict {} \;
-            fi
+            codesign --verify --deep --strict --verbose=2 "$APP"
+            codesign -dvvvv "$APP" 2>&1 | grep -q "Authority=Developer ID Application"
+            xcrun stapler validate "$APP"
+            xcrun stapler validate dist/wmr-macos-arm64.dmg
+            spctl --assess --type execute --verbose=4 "$APP"
           fi
 
       - name: Verify packaged macOS x86_64 artifact runs (CPU path)
         if: runner.os == 'macOS' && matrix.macos_arch == 'x86_64'
         run: |
           set -euo pipefail
-          mkdir -p /tmp/verify-x86
-          ditto -x -k dist/wmr-macos-x86_64.zip /tmp/verify-x86/
-          ROOT=/tmp/verify-x86/wmr-macos-x86_64
+          MNT=/tmp/verify-x86-dmg
+          mkdir -p "$MNT"
+          trap 'hdiutil detach "$MNT" -force >/dev/null 2>&1 || true' EXIT
+          hdiutil attach dist/wmr-macos-x86_64.dmg -mountpoint "$MNT" -nobrowse -readonly
+          APP="$MNT/wmr.app"
+          EXE="$APP/Contents/MacOS/wmr"
+          test -L "$MNT/Applications"
+          test -f "$APP/Contents/Resources/wmr.icns"
+          test -d "$APP/Contents/Resources/migan_512_places2_fp16.mlpackage"
           # x86_64 binary runs on the arm64 host via Rosetta. CoreML MI-GAN present.
-          VK_ICD_FILENAMES=/nonexistent "$ROOT/wmr" remove test-images/2400x1792-test1-gemini.png --denoise ai -o /tmp/verify_x86_out.png
-          otool -L "$ROOT/wmr" | grep -i CoreML
-          if otool -L "$ROOT/wmr" | grep -qi onnxruntime; then
+          VK_ICD_FILENAMES=/nonexistent "$EXE" remove test-images/2400x1792-test1-gemini.png --denoise ai -o /tmp/verify_x86_out.png
+          otool -L "$EXE" | grep -i CoreML
+          if otool -L "$EXE" | grep -qi onnxruntime; then
             echo "fail: onnxruntime is linked (mac build must be CoreML-only)"
             exit 1
           fi
-          test -d "$ROOT/migan_512_places2_fp16.mlpackage"
-          "$ROOT/wmr" video --help > /tmp/vhelp.txt 2>&1 || true
+          "$EXE" video --help > /tmp/vhelp.txt 2>&1 || true
           grep -q -- "--notebooklm-method" /tmp/vhelp.txt
+          "$EXE" --help > /tmp/help.txt 2>&1 || true
+          grep -q "install-cli" /tmp/help.txt
           if [ "$HAS_CERT" = "true" ]; then
-            codesign --verify --strict --verbose=2 "$ROOT/wmr"
-            codesign -dvvvv "$ROOT/wmr" 2>&1 | grep -q "Authority=Developer ID Application"
+            codesign --verify --deep --strict --verbose=2 "$APP"
+            codesign -dvvvv "$APP" 2>&1 | grep -q "Authority=Developer ID Application"
+            xcrun stapler validate "$APP"
+            xcrun stapler validate dist/wmr-macos-x86_64.dmg
+            spctl --assess --type execute --verbose=4 "$APP"
           fi
 
       - uses: actions/upload-artifact@v4
@@ -432,8 +450,8 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            artifacts/wmr-macos-arm64/wmr-macos-arm64.zip
-            artifacts/wmr-macos-x86_64/wmr-macos-x86_64.zip
+            artifacts/wmr-macos-arm64/wmr-macos-arm64.dmg
+            artifacts/wmr-macos-x86_64/wmr-macos-x86_64.dmg
             artifacts/wmr-linux-x86_64/wmr-linux-x86_64.tar.gz
             artifacts/wmr-windows-x86_64/wmr-windows-x86_64.zip
             LICENSE-THIRD-PARTY.md

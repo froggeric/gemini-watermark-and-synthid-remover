@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(wmr VERSION 1.18.2 LANGUAGES CXX)
+project(wmr VERSION 1.19.0 LANGUAGES CXX)
 
 # Objective-C++ is needed for the macOS-only .mm sources (MI-GAN CoreML, CoreML SDXL).
 # Enable it once, up front, only on Apple so Linux/Windows never try to locate an
@@ -32,6 +32,7 @@ set(SOURCES
     src/video/geometry_detector.cpp
     src/detection/still_geometry.cpp
     src/core/paths.cpp
+    src/core/macos_bundle.cpp
     src/cli/progress.cpp
     src/metadata/provenance.cpp
     src/metadata/png_chunks.cpp

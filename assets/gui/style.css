@@ -80,6 +80,37 @@ footer a { color: var(--link); }
 #updateNotice p { margin: 0; }
 #updateNotice a { color: var(--link); }
 
+/* macOS app-location advisory banner (non-modal, dismissible). */
+#locationNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  flex-wrap: wrap;
+  padding: .6rem 1rem;
+  margin-bottom: 1.25rem;
+  border: 1px solid var(--warn);
+  border-radius: 10px;
+  background: var(--surface);
+}
+#locationNotice[hidden] { display: none; }
+#locationNotice p { margin: 0; flex: 1 1 20rem; }
+
+/* macOS CLI symlink controls in footer. */
+#cliBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem .6rem;
+  padding-bottom: .5rem;
+  margin-bottom: .25rem;
+  border-bottom: 1px solid var(--border);
+}
+#cliBar[hidden] { display: none; }
+#cliActions { display: inline-flex; flex-wrap: wrap; gap: .4rem; }
+#cliBar button { font-size: .78rem; padding: .2rem .6rem; }
+#cliMsg { width: 100%; }
+
 /* Drop zone. */
 #drop {
   border: 2px dashed var(--border-strong);

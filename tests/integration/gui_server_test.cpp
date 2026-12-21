@@ -1166,3 +1166,23 @@ TEST_CASE("GET /api/jobs/{id}/download.zip bundles cleaned files as valid STORE 
         check_no_cors(*xsite);
     }
 }
+
+TEST_CASE("POST /api/macos/cli-link returns 404 not_applicable outside a .app bundle", "[gui][gui-server]") {
+    ServerCtx ctx;
+    // Test runner binary is not inside a .app bundle, so /api/version omits
+    // macos_app and POST /api/macos/cli-link refuses with 404 not_applicable.
+    auto ver = http_get(ctx.port(), "/" + ctx.token() + "/api/version");
+    REQUIRE(ver != nullptr);
+    REQUIRE(ver->status == 200);
+    const auto vj = json::parse(ver->body);
+    REQUIRE_FALSE(vj.contains("macos_app"));
+
+    httplib::Client cli("127.0.0.1", ctx.port());
+    cli.set_read_timeout(5, 0);
+    auto r = cli.Post("/" + ctx.token() + "/api/macos/cli-link",
+                      httplib::Headers{{"Sec-Fetch-Site", "same-origin"}},
+                      R"({"action":"install"})", "application/json");
+    REQUIRE(r != nullptr);
+    REQUIRE(r->status == 404);
+    REQUIRE(json::parse(r->body)["error"]["code"].get<std::string>() == "not_applicable");
+}

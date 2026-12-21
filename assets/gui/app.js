@@ -131,6 +131,7 @@ async function init() {
       document.querySelector('#rdenoise option[value="ai"]').hidden = false;
     }
     checkUpdate(v.update);                       // fresh-cache result is already here
+    renderMacosApp(v.macos_app);
     setTimeout(async () => {                     // the background fetch resolves later
       if (offline) return;
       try { checkUpdate((await (await jfetch(api("/api/version"))).json()).update); }
@@ -1444,5 +1445,114 @@ function openRetry(jobId, fileIndex, file) {
     img.src = origUrl;
   }
 }
+
+let locationDismissed = false;
+let cliBusy = false;
+
+function renderMacosApp(ma) {
+  const locBar = $("locationNotice");
+  const cliBar = $("cliBar");
+  if (!ma) {
+    locBar.hidden = true;
+    cliBar.hidden = true;
+    return;
+  }
+
+  if (!ma.in_applications && !locationDismissed) {
+    if (ma.location === "disk_image") {
+      $("locationText").textContent =
+        "wmr is running from a disk image. Drag wmr.app into your Applications folder before using it or installing the Terminal command.";
+    } else if (ma.location === "translocated") {
+      $("locationText").textContent =
+        "wmr is running from a temporary macOS location. Move wmr.app to your Applications folder so the Terminal command works reliably.";
+    } else {
+      $("locationText").textContent =
+        "wmr is running outside your Applications folder. Move wmr.app to Applications before installing the Terminal command so moving it later will not break the link.";
+    }
+    locBar.hidden = false;
+  } else {
+    locBar.hidden = true;
+  }
+
+  const installBtn = $("cliInstall");
+  const uninstallBtn = $("cliUninstall");
+  const text = $("cliText");
+  const linkPath = ma.cli_link || "/usr/local/bin/wmr";
+
+  installBtn.hidden = true;
+  uninstallBtn.hidden = true;
+  installBtn.disabled = cliBusy || offline;
+  uninstallBtn.disabled = cliBusy || offline;
+
+  if (!ma.in_applications) {
+    if (ma.cli_status === "outdated" || ma.cli_status === "broken") {
+      text.textContent = "Terminal command link points elsewhere; move wmr.app to Applications to update it.";
+      uninstallBtn.hidden = false;
+    } else {
+      text.textContent = "Move wmr.app to Applications to install the wmr Terminal command.";
+    }
+  } else if (ma.cli_status === "current") {
+    text.textContent = `Terminal command installed at ${linkPath}.`;
+    uninstallBtn.hidden = false;
+  } else if (ma.cli_status === "outdated") {
+    text.textContent = `Terminal command at ${linkPath} points to another copy of wmr.`;
+    installBtn.textContent = "Update CLI link";
+    installBtn.hidden = false;
+    uninstallBtn.hidden = false;
+  } else if (ma.cli_status === "broken") {
+    text.textContent = `Terminal command at ${linkPath} is broken.`;
+    installBtn.textContent = "Repair CLI link";
+    installBtn.hidden = false;
+    uninstallBtn.hidden = false;
+  } else if (ma.cli_status === "conflict") {
+    text.textContent = `${linkPath} is already used by another tool (not replaced automatically).`;
+  } else {
+    text.textContent = "Terminal command not installed.";
+    installBtn.textContent = "Install CLI command";
+    installBtn.hidden = false;
+  }
+  cliBar.hidden = false;
+}
+
+async function runCliLinkAction(action) {
+  if (offline || cliBusy) return;
+  cliBusy = true;
+  $("cliInstall").disabled = true;
+  $("cliUninstall").disabled = true;
+  $("cliMsg").hidden = true;
+  $("cliMsg").textContent = "";
+  try {
+    const r = await jfetch(api("/api/macos/cli-link"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    if (!r.ok) {
+      const msg = await readErrorMessage(r, `Could not ${action} CLI command.`);
+      $("cliMsg").textContent = msg;
+      $("cliMsg").hidden = false;
+      return;
+    }
+    const data = await r.json();
+    cliBusy = false;
+    if (data.macos_app) renderMacosApp(data.macos_app);
+    if (data.ok && data.message) {
+      announce(data.message);
+    }
+  } catch (e) {
+    /* offline banner already up */
+  } finally {
+    cliBusy = false;
+    $("cliInstall").disabled = offline;
+    $("cliUninstall").disabled = offline;
+  }
+}
+
+$("locationDismiss").addEventListener("click", () => {
+  locationDismissed = true;
+  $("locationNotice").hidden = true;
+});
+$("cliInstall").addEventListener("click", () => runCliLinkAction("install"));
+$("cliUninstall").addEventListener("click", () => runCliLinkAction("uninstall"));
 
 init();
