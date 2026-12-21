@@ -6,10 +6,15 @@ on:
   workflow_dispatch:
     inputs:
       only_leg:
-        description: 'Build only one leg for cheap iteration (e.g. a windows-only fix). "all" = every leg, which is also the behavior on a tag push.'
+        description: 'Build only one leg for cheap iteration (e.g. a windows-only fix). "all" = every leg.'
         type: choice
         options: ['all', 'macos-arm64', 'macos-x86_64', 'linux', 'windows']
         default: 'all'
+        required: false
+      attach_tag:
+        description: 'Optional existing tag/draft release (e.g. v1.20.0) to upload the built asset(s) to directly.'
+        type: string
+        default: ''
         required: false
 
 env:
@@ -19,236 +24,140 @@ env:
   HAS_CERT: ${{ secrets.MACOS_CERTIFICATE != '' }}
 
 jobs:
-  # Pick the build matrix: all 4 legs on a tag push / unfiltered dispatch, or a
-  # single leg when workflow_dispatch.only_leg is set (cheap iteration on a
-  # windows/linux fix without rebuilding the others). Emits a compact JSON array
-  # of the include entries; the build job consumes it via fromJSON. On a tag push
-  # github.event.inputs is null -> all 4 (the release path).
-  select:
+  # Resolve target release tag and ensure a draft GitHub Release exists before
+  # platform jobs start uploading assets. Never overwrites pre-created curated
+  # release notes; the final `publish` job flips --draft=false only after all
+  # 4 platform builds and the test suite pass.
+  prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
-      matrix: ${{ steps.pick.outputs.matrix }}
+      release_tag: ${{ steps.init.outputs.release_tag }}
     steps:
-      - id: pick
+      - id: init
         env:
-          ONLY_LEG: ${{ github.event.inputs.only_leg }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          REF_NAME: ${{ github.ref_name }}
+          ATTACH_TAG: ${{ github.event.inputs.attach_tag }}
         run: |
           set -euo pipefail
-          full='[ {"leg":"macos-arm64","os":"macos-15","artifact":"wmr-macos-arm64","binary":"build/wmr","macos_arch":"arm64","vcpkg_triplet":"arm64-osx","enable_migan":true}, {"leg":"macos-x86_64","os":"macos-15","artifact":"wmr-macos-x86_64","binary":"build/wmr","macos_arch":"x86_64","vcpkg_triplet":"x64-osx","enable_migan":true}, {"leg":"linux","os":"ubuntu-latest","artifact":"wmr-linux-x86_64","binary":"build/wmr","vcpkg_triplet":"x64-linux","enable_migan":true}, {"leg":"windows","os":"windows-latest","artifact":"wmr-windows-x86_64","binary":"build/wmr.exe","vcpkg_triplet":"x64-windows-static","enable_migan":true} ]'
-          if [ -z "$ONLY_LEG" ] || [ "$ONLY_LEG" = "all" ]; then
-            picked="$full"
+          if [ "$IS_TAG" = "true" ]; then
+            TAG="$REF_NAME"
+            if ! gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              gh release create "$TAG" \
+                --repo "${GITHUB_REPOSITORY}" \
+                --draft \
+                --title "$TAG" \
+                --notes "Release $TAG (draft: platform builds in progress)"
+            fi
+          elif [ -n "$ATTACH_TAG" ]; then
+            TAG="$ATTACH_TAG"
+            gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null
           else
-            picked="$(echo "$full" | jq -c --arg leg "$ONLY_LEG" 'map(select(.leg==$leg))')"
+            TAG=""
           fi
-          echo "matrix=$picked" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
 
-  # Single full-package build per (OS, arch). Every release binary ships the
-  # FDnCNN AI denoise (NCNN+Vulkan) + MI-GAN (ONNX Runtime, the default
-  # NotebookLM intricate-scene inpainter), no lean/full split, no FSR/LaMa.
-  # Vulkan + MI-GAN handling:
-  #   - macOS arm64: native + Vulkan_LIBRARY hard-link; bundles the Vulkan loader
-  #     + MoltenVK (out-of-the-box GPU) + libonnxruntime + the 27MB MI-GAN model.
-  #   - macOS x86_64: cross-compiled on the arm64 runner (the only Intel runner,
-  #     macos-13, was retired). WMR_NCNN_VULKAN=OFF -> CPU-only AI (NCNN's
-  #     simplevk does static Vulkan linkage on APPLE, needs a build-time
-  #     libvulkan; no x86_64 Vulkan dylib on this arm64 runner). MI-GAN is also
-  #     OFF here (ORT dropped osx-x86_64 prebuilts after v1.23.0) -> NS fallback.
-  #     arm64 keeps the GPU + MI-GAN build.
-  #   - Linux/Windows: no Vulkan at build time (NCNN simplevk dlopens
-  #     libvulkan.so.1 / vulkan-1.dll at runtime); graceful CPU fallback. MI-GAN
-  #     ON (ORT prebuilt fetched at configure) -> the package is an archive
-  #     (wmr + libonnxruntime.so.1 / onnxruntime.dll + migan_pipeline_v2.onnx).
-  # The GPU path can't run on the runners' paravirtualized Metal / headless GPUs,
-  # so every smoke forces CPU (VK_ICD_FILENAMES=/nonexistent) and still proves
-  # the binary launches + denoises + tears down cleanly.
-  build:
-    needs: [select]
-    strategy:
-      fail-fast: false
-      matrix:
-        # All 4 legs on a tag push / unfiltered dispatch; a single leg when
-        # workflow_dispatch.only_leg is set (see the select job above).
-        include: ${{ fromJSON(needs.select.outputs.matrix) }}
-
-    runs-on: ${{ matrix.os }}
-
+  # Unit + integration tests WITH AI denoise + regen compiled in (skipped on
+  # single-leg workflow_dispatch iterations; always runs on tag pushes and "all").
+  tests:
+    if: ${{ !github.event.inputs.only_leg || github.event.inputs.only_leg == 'all' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: recursive          # NCNN submodule (in-tree Vulkan build)
-          # macOS ships the CoreML .mlpackage (14MB, LFS); Linux/Windows ship the ORT .onnx (27MB).
-          lfs: ${{ matrix.enable_migan }}
-
-      - name: Install Rosetta (macOS x86_64 cross-build)
-        # Cross-compiling for x64-osx on an arm64 runner builds x86_64 host tools
-        # during the vcpkg/NCNN build that must execute via Rosetta.
-        if: runner.os == 'macOS' && matrix.macos_arch == 'x86_64'
-        run: softwareupdate --install-rosetta --agree-to-license || true
-
-      - name: Install macOS build deps (nasm)
-        # x264 (an ffmpeg[x264] dep) builds from source on a cold triplet and
-        # needs nasm. The x64-osx triplet is new -> its cache is cold the first
-        # run, so x264 must build -> needs nasm. (arm64-osx is usually warm, but
-        # install defensively in case the cache evicts.) nasm's output arch is
-        # set by flags (-f macho64), not the nasm binary's own arch, so the
-        # Homebrew arm64 nasm assembles x86_64 code for the cross-build fine.
-        if: runner.os == 'macOS'
-        run: brew install nasm
+          submodules: recursive
 
       - name: Install Linux system deps
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build pkg-config nasm yasm patchelf
+          sudo apt-get install -y ninja-build pkg-config nasm yasm
 
-      - name: Install macOS Vulkan loader + MoltenVK (arm64 bundle only)
-        # arm64 bundles MoltenVK for out-of-the-box GPU. x86_64 uses simplevk
-        # (no bundle) so it needs no Vulkan libs at build time.
-        if: runner.os == 'macOS' && matrix.macos_arch == 'arm64'
-        run: brew install vulkan-loader molten-vk
-
-      - uses: lukka/run-vcpkg@v11
+      - uses: ./.github/actions/setup-vcpkg
         with:
-          runVcpkgInstall: true
-          vcpkgJsonGlob: '**/vcpkg.json'
+          triplet: x64-linux
+          features: 'ai-denoise;regen'
 
-      - name: Configure (macOS)
-        if: runner.os == 'macOS'
+      - name: Configure (tests + AI + regen)
         run: |
-          ARGS="-DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DWMR_BUILD_TESTS=OFF -DWMR_BUILD_AI_DENOISE=ON -DWMR_BUILD_AI_MIGAN=${{ matrix.enable_migan }} -DWMR_BUILD_REGEN=ON -DWMR_REGEN_PORTABLE=ON -DVCPKG_MANIFEST_FEATURES=ai-denoise;regen -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} -DCMAKE_TOOLCHAIN_FILE=${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
-          if [ "${{ matrix.macos_arch }}" = "x86_64" ]; then
-            # Cross-compile Intel on Apple Silicon. NCNN's simplevk does STATIC
-            # Vulkan linkage on APPLE and needs a build-time libvulkan; there is
-            # no x86_64 Vulkan dylib on this arm64 runner, so disable Vulkan
-            # entirely -> CPU-only AI denoise on this binary. MI-GAN stays ON
-            # (CoreML, arch-neutral .mlpackage). Regen is ON but CPU-only: Metal
-            # does not cross-compile to x86_64, and ggml's GGML_NATIVE host-cpu
-            # probe would emit -mcpu=apple-m1 for the arm64 host (rejected by the
-            # x86_64 target). CMakeLists.txt disables that probe on a cross-arch
-            # build, and WMR_REGEN_CPU_ONLY forces the sdcpp backends off.
-            # --synthid-attack regen runs on the CPU here (slow but correct).
-            ARGS="$ARGS -DCMAKE_OSX_ARCHITECTURES=x86_64 -DWMR_NCNN_VULKAN=OFF -DWMR_REGEN_CPU_ONLY=ON"
-          else
-            # Apple Silicon native + bundled MoltenVK for out-of-the-box GPU +
-            # the CoreML SDXL regen backend (the mac default for --synthid-attack
-            # regen). x86_64 uses CPU regen (no CoreML SD) + CoreML MI-GAN.
-            ARGS="$ARGS -DVulkan_LIBRARY=$(brew --prefix vulkan-loader)/lib/libvulkan.dylib -DWMR_BUILD_AI_COREML_SD=ON"
-          fi
-          cmake -B build -S . -GNinja $ARGS
+          cmake -B build -S . -GNinja \
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DWMR_BUILD_AI_DENOISE=ON \
+            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON -DWMR_REGEN_PORTABLE=ON \
+            -DWMR_BUILD_TESTS=ON \
+            -DVCPKG_MANIFEST_FEATURES="ai-denoise;regen" \
+            -DVCPKG_TARGET_TRIPLET=x64-linux \
+            -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
 
-      - name: Configure (Linux)
-        if: runner.os == 'Linux'
+      - uses: ./.github/actions/verify-portable-isa
+
+      - name: Build
+        run: cmake --build build --config ${{ env.BUILD_TYPE }}
+
+      - name: Test
+        working-directory: ${{ github.workspace }}
+        run: ctest --test-dir build --output-on-failure
+
+  # Native Apple Silicon macOS build: bundled Vulkan/MoltenVK + CoreML MI-GAN +
+  # CoreML SDXL regen -> signed, notarised, and stapled wmr.app inside .dmg.
+  macos-arm64:
+    needs: [prepare]
+    if: ${{ !github.event.inputs.only_leg || github.event.inputs.only_leg == 'all' || github.event.inputs.only_leg == 'macos-arm64' }}
+    runs-on: macos-15
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: true
+
+      - name: Install macOS build deps (nasm, vulkan-loader, molten-vk)
+        run: brew install nasm vulkan-loader molten-vk
+
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: arm64-osx
+          features: 'ai-denoise;regen'
+
+      - name: Configure
         run: |
           cmake -B build -S . -GNinja \
             -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
             -DWMR_BUILD_TESTS=OFF \
             -DWMR_BUILD_AI_DENOISE=ON \
             -DWMR_BUILD_AI_MIGAN=ON \
-            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON -DWMR_REGEN_PORTABLE=ON \
+            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_PORTABLE=ON \
+            -DWMR_BUILD_AI_COREML_SD=ON \
+            -DVulkan_LIBRARY="$(brew --prefix vulkan-loader)/lib/libvulkan.dylib" \
             -DVCPKG_MANIFEST_FEATURES="ai-denoise;regen" \
-            -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} \
-            -DCMAKE_TOOLCHAIN_FILE=${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
-
-      - name: Configure + Build (Windows, MSVC)
-        # The project cmake must use MSVC (cl.exe) to match the MSVC-built
-        # vcpkg static deps. Without the VS dev env, cmake+Ninja detect MinGW
-        # gcc from PATH -> the final link mixes a MinGW wmr.exe with MSVC object
-        # files (x264 etc.) -> undefined __chkstk / __isa_available / fprintf.
-        # Activate the MSVC env via vswhere (version-independent), then run both
-        # configure and build under MSVC in this single cmd step.
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-          for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" x64
-          cd /d "${{ github.workspace }}"
-          cmake -B build -S . -GNinja ^
-            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} ^
-            -DWMR_BUILD_TESTS=OFF ^
-            -DWMR_BUILD_AI_DENOISE=ON ^
-            -DWMR_BUILD_AI_MIGAN=ON ^
-            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON -DWMR_REGEN_PORTABLE=ON ^
-            -DVCPKG_MANIFEST_FEATURES="ai-denoise;regen" ^
-            -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} ^
+            -DVCPKG_TARGET_TRIPLET=arm64-osx \
             -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
-          cmake --build build --config ${{ env.BUILD_TYPE }}
+
+      - uses: ./.github/actions/verify-portable-isa
 
       - name: Build
-        if: runner.os != 'Windows'
         run: cmake --build build --config ${{ env.BUILD_TYPE }}
 
-      - name: Verify portable ggml-cpu ISA (no AVX-512 or -march/-mcpu=native)
-        # Regression guard for GitHub issues #6, #7, #8: ensure ggml-cpu was
-        # configured with GGML_NATIVE=OFF and without host-native or AVX-512
-        # flags (which crash on non-AVX-512 consumer CPUs). Checks both
-        # CMakeCache.txt and the actual ggml-cpu Ninja compile rules (NCNN's
-        # runtime-dispatched *_avx512.cpp files are unaffected).
-        shell: bash
-        run: |
-          set -euo pipefail
-          grep -q "^GGML_NATIVE:BOOL=OFF$" build/CMakeCache.txt
-          grep -q "^GGML_AVX512:BOOL=OFF$" build/CMakeCache.txt
-          GGML_FLAGS="$(awk '/^build .*ggml-cpu\.dir/{in_ggml=1; next} /^build /{in_ggml=0} in_ggml && /(FLAGS|DEFINES) =/{print}' build/build.ninja)"
-          test -n "$GGML_FLAGS"
-          if printf '%s\n' "$GGML_FLAGS" | grep -qiE "(/arch:AVX512|-mavx512|GGML_AVX512|-march=native|-mcpu=native)"; then
-            echo "FAIL: non-portable SIMD flags found in ggml-cpu build rules:"
-            printf '%s\n' "$GGML_FLAGS" | head -n 5
-            exit 1
-          fi
-
       - name: AI denoise smoke (CPU path + clean teardown)
-        # Forces no ICD so NCNN falls back to CPU (runners' GPUs can't run
-        # Vulkan/MoltenVK). Still proves the binary launches, denoises, and exits
-        # without the ncnn static-singleton EXC_BAD_ACCESS-at-exit regression.
-        # (x86_64 macOS binary runs on the arm64 host via Rosetta.) With MI-GAN ON
-        # the binary also pulls in libonnxruntime (resolved via rpath/dll-co-loc),
-        # proving the ORT load path is sound.
-        shell: bash
         run: |
           export VK_ICD_FILENAMES=/nonexistent
-          ${{ matrix.binary }} remove test-images/2400x1792-test1-gemini.png --denoise ai -o smoke_out.png
+          build/wmr remove test-images/2400x1792-test1-gemini.png --denoise ai -o smoke_out.png
           test -f smoke_out.png
 
       - name: Import code-signing certificate
-        # Imports the Developer ID Application cert (from secrets) into an
-        # ephemeral keychain so the packaging steps can sign + notarize. Gated
-        # at the step level: if the secret is absent the step is skipped and the
-        # unsigned-fallback packaging steps run instead. The secret value never
-        # flows into an env var used for gating (only into the import below).
-        if: runner.os == 'macOS' && env.HAS_CERT == 'true'
-        env:
-          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          set -euo pipefail
-          KC="wmr-build.keychain-db"
-          PP="$(uuidgen)"                       # random keychain password (macOS has uuidgen)
-          echo "::add-mask::$PP"
-          echo "::add-mask::$MACOS_CERTIFICATE_PASSWORD"
-          # macOS base64 decode flag is -D (BSD), NOT --decode (GNU).
-          printf '%s' "$MACOS_CERTIFICATE" | base64 -D > /tmp/cert.p12
-          chmod 600 /tmp/cert.p12
-          security create-keychain -p "$PP" "$KC"
-          security set-keychain-settings -lut 21600 "$KC"
-          security unlock-keychain -p "$PP" "$KC"
-          # -T adds trusted apps (no blanket -A). codesign signs; security reads for notarytool.
-          security import /tmp/cert.p12 -P "$MACOS_CERTIFICATE_PASSWORD" \
-              -t cert -f pkcs12 -k "$KC" \
-              -T /usr/bin/codesign -T /usr/bin/security
-          rm -f /tmp/cert.p12
-          # Prepend the temp keychain to the user search list so find-identity/codesign
-          # find the cert FIRST. Capture the existing list into an array (quoted),
-          # build the new list, set it as ONE argument.
-          OLD_KCS=()
-          while IFS= read -r line; do
-              [ -n "$line" ] && OLD_KCS+=("${line//\"/}")
-          done < <(security list-keychains -d user)
-          security list-keychains -d user -s "$KC" "${OLD_KCS[@]}"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PP" "$KC"
+        if: env.HAS_CERT == 'true'
+        uses: ./.github/actions/import-macos-cert
+        with:
+          certificate: ${{ secrets.MACOS_CERTIFICATE }}
+          password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
 
-      - name: Package + sign + notarize (macOS arm64)
-        if: runner.os == 'macOS' && matrix.macos_arch == 'arm64' && env.HAS_CERT == 'true'
+      - name: Package + sign + notarise + staple (macOS arm64)
+        if: env.HAS_CERT == 'true'
         env:
           AC_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           AC_API_KEY_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
@@ -261,7 +170,7 @@ jobs:
           ./scripts/sign_and_notarize_macos.sh staging/wmr.app dist/wmr-macos-arm64.dmg
 
       - name: Package (macOS arm64, unsigned fallback)
-        if: runner.os == 'macOS' && matrix.macos_arch == 'arm64' && env.HAS_CERT == 'false'
+        if: env.HAS_CERT == 'false'
         run: |
           set -euo pipefail
           VER="$(sed -n 's/^project(wmr VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
@@ -269,55 +178,7 @@ jobs:
           ./scripts/package_macos_app.sh build/wmr staging/wmr.app "$VER" 1
           ./scripts/create_macos_dmg.sh staging/wmr.app dist/wmr-macos-arm64.dmg "wmr"
 
-      - name: Package + sign + notarize (macOS x86_64)
-        if: runner.os == 'macOS' && matrix.macos_arch == 'x86_64' && env.HAS_CERT == 'true'
-        env:
-          AC_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
-          AC_API_KEY_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-          AC_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
-        run: |
-          set -euo pipefail
-          VER="$(sed -n 's/^project(wmr VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
-          mkdir -p dist staging
-          ./scripts/package_macos_app.sh build/wmr staging/wmr.app "$VER" 0
-          ./scripts/sign_and_notarize_macos.sh staging/wmr.app dist/wmr-macos-x86_64.dmg
-
-      - name: Package (macOS x86_64, unsigned fallback)
-        if: runner.os == 'macOS' && matrix.macos_arch == 'x86_64' && env.HAS_CERT == 'false'
-        run: |
-          set -euo pipefail
-          VER="$(sed -n 's/^project(wmr VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
-          mkdir -p dist staging
-          ./scripts/package_macos_app.sh build/wmr staging/wmr.app "$VER" 0
-          ./scripts/create_macos_dmg.sh staging/wmr.app dist/wmr-macos-x86_64.dmg "wmr"
-
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p dist/wmr-linux-x86_64
-          cp build/wmr dist/wmr-linux-x86_64/wmr
-          chmod +x dist/wmr-linux-x86_64/wmr
-          # MI-GAN: co-locate libonnxruntime.so.1 (+ the versioned real file) and
-          # the model; set rpath=$ORIGIN so the binary finds the lib next to it.
-          cp -P build/onnxruntime-linux-x64-*/lib/libonnxruntime.so.1* dist/wmr-linux-x86_64/
-          patchelf --set-rpath '$ORIGIN' dist/wmr-linux-x86_64/wmr
-          cp assets/migan_pipeline_v2.onnx dist/wmr-linux-x86_64/
-          tar -czf dist/${{ matrix.artifact }}.tar.gz -C dist wmr-linux-x86_64
-
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist\wmr-windows-x86_64 | Out-Null
-          Copy-Item build\wmr.exe dist\wmr-windows-x86_64\
-          # MI-GAN: co-locate onnxruntime.dll (+ providers_shared) and the model.
-          Copy-Item build\onnxruntime-win-x64-*\lib\onnxruntime.dll dist\wmr-windows-x86_64\
-          Copy-Item build\onnxruntime-win-x64-*\lib\onnxruntime_providers_shared.dll dist\wmr-windows-x86_64\
-          Copy-Item assets\migan_pipeline_v2.onnx dist\wmr-windows-x86_64\
-          Compress-Archive -Path dist\wmr-windows-x86_64 -DestinationPath dist\${{ matrix.artifact }}.zip
-
-      - name: Verify packaged macOS arm64 artifact runs (CPU path)
-        if: runner.os == 'macOS' && matrix.macos_arch == 'arm64'
+      - name: Verify packaged macOS arm64 DMG
         run: |
           set -euo pipefail
           MNT=/tmp/verify-arm64-dmg
@@ -331,7 +192,6 @@ jobs:
           test -d "$APP/Contents/Resources/migan_512_places2_fp16.mlpackage"
           test -f "$APP/Contents/Resources/MoltenVK_icd.json"
           VK_ICD_FILENAMES=/nonexistent "$EXE" remove test-images/2400x1792-test1-gemini.png --denoise ai -o /tmp/verify_out.png
-          # assert native CoreML (no ORT)
           otool -L "$EXE" | grep -i CoreML
           if otool -L "$EXE" | grep -qi onnxruntime; then
             echo "fail: onnxruntime is linked (mac build must be CoreML-only)"
@@ -349,8 +209,94 @@ jobs:
             spctl --assess --type execute --verbose=4 "$APP"
           fi
 
-      - name: Verify packaged macOS x86_64 artifact runs (CPU path)
-        if: runner.os == 'macOS' && matrix.macos_arch == 'x86_64'
+      - uses: ./.github/actions/upload-release-asset
+        with:
+          artifact_name: wmr-macos-arm64
+          file_path: dist/wmr-macos-arm64.dmg
+          release_tag: ${{ needs.prepare.outputs.release_tag }}
+          gh_token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Cross-compiled Intel macOS build on Apple Silicon runner (via Rosetta):
+  # CPU-only AI denoise + CoreML MI-GAN + portable AVX2 CPU regen -> signed,
+  # notarised, and stapled wmr.app inside .dmg.
+  macos-x86_64:
+    needs: [prepare]
+    if: ${{ !github.event.inputs.only_leg || github.event.inputs.only_leg == 'all' || github.event.inputs.only_leg == 'macos-x86_64' }}
+    runs-on: macos-15
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: true
+
+      - name: Install Rosetta
+        run: softwareupdate --install-rosetta --agree-to-license || true
+
+      - name: Install macOS build deps (nasm)
+        run: brew install nasm
+
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-osx
+          features: 'ai-denoise;regen'
+
+      - name: Configure
+        run: |
+          cmake -B build -S . -GNinja \
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DWMR_BUILD_TESTS=OFF \
+            -DWMR_BUILD_AI_DENOISE=ON -DWMR_NCNN_VULKAN=OFF \
+            -DWMR_BUILD_AI_MIGAN=ON \
+            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON -DWMR_REGEN_PORTABLE=ON \
+            -DVCPKG_MANIFEST_FEATURES="ai-denoise;regen" \
+            -DVCPKG_TARGET_TRIPLET=x64-osx \
+            -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
+
+      - uses: ./.github/actions/verify-portable-isa
+
+      - name: Build
+        run: cmake --build build --config ${{ env.BUILD_TYPE }}
+
+      - name: AI denoise smoke (CPU path via Rosetta + clean teardown)
+        run: |
+          export VK_ICD_FILENAMES=/nonexistent
+          build/wmr remove test-images/2400x1792-test1-gemini.png --denoise ai -o smoke_out.png
+          test -f smoke_out.png
+
+      - name: Import code-signing certificate
+        if: env.HAS_CERT == 'true'
+        uses: ./.github/actions/import-macos-cert
+        with:
+          certificate: ${{ secrets.MACOS_CERTIFICATE }}
+          password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+
+      - name: Package + sign + notarise + staple (macOS x86_64)
+        if: env.HAS_CERT == 'true'
+        env:
+          AC_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          AC_API_KEY_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          AC_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+        run: |
+          set -euo pipefail
+          VER="$(sed -n 's/^project(wmr VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
+          mkdir -p dist staging
+          ./scripts/package_macos_app.sh build/wmr staging/wmr.app "$VER" 0
+          ./scripts/sign_and_notarize_macos.sh staging/wmr.app dist/wmr-macos-x86_64.dmg
+
+      - name: Package (macOS x86_64, unsigned fallback)
+        if: env.HAS_CERT == 'false'
+        run: |
+          set -euo pipefail
+          VER="$(sed -n 's/^project(wmr VERSION \([^ ]*\).*/\1/p' CMakeLists.txt)"
+          mkdir -p dist staging
+          ./scripts/package_macos_app.sh build/wmr staging/wmr.app "$VER" 0
+          ./scripts/create_macos_dmg.sh staging/wmr.app dist/wmr-macos-x86_64.dmg "wmr"
+
+      - name: Verify packaged macOS x86_64 DMG
         run: |
           set -euo pipefail
           MNT=/tmp/verify-x86-dmg
@@ -362,7 +308,6 @@ jobs:
           test -L "$MNT/Applications"
           test -f "$APP/Contents/Resources/wmr.icns"
           test -d "$APP/Contents/Resources/migan_512_places2_fp16.mlpackage"
-          # x86_64 binary runs on the arm64 host via Rosetta. CoreML MI-GAN present.
           VK_ICD_FILENAMES=/nonexistent "$EXE" remove test-images/2400x1792-test1-gemini.png --denoise ai -o /tmp/verify_x86_out.png
           otool -L "$EXE" | grep -i CoreML
           if otool -L "$EXE" | grep -qi onnxruntime; then
@@ -381,77 +326,173 @@ jobs:
             spctl --assess --type execute --verbose=4 "$APP"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: ./.github/actions/upload-release-asset
         with:
-          name: ${{ matrix.artifact }}
-          path: dist/
+          artifact_name: wmr-macos-x86_64
+          file_path: dist/wmr-macos-x86_64.dmg
+          release_tag: ${{ needs.prepare.outputs.release_tag }}
+          gh_token: ${{ secrets.GITHUB_TOKEN }}
 
-  # Unit + integration tests WITH the AI denoise compiled in (the release
-  # binaries now always ship AI, so this restores AI + routing test coverage that
-  # the dev-default-OFF / release-TESTS-OFF gap previously dropped).
-  tests:
-    # Skip on a single-leg dispatch (cheap iteration); run on tag pushes and
-    # unfiltered ("all") dispatches.
-    if: ${{ !github.event.inputs.only_leg || github.event.inputs.only_leg == 'all' }}
+  # Linux x86_64 build: NCNN simplevk + ONNX Runtime MI-GAN + portable AVX2 CPU regen.
+  linux:
+    needs: [prepare]
+    if: ${{ !github.event.inputs.only_leg || github.event.inputs.only_leg == 'all' || github.event.inputs.only_leg == 'linux' }}
     runs-on: ubuntu-latest
-
+    timeout-minutes: 120
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          lfs: true
 
       - name: Install Linux system deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build pkg-config nasm yasm
+          sudo apt-get install -y ninja-build pkg-config nasm yasm patchelf
 
-      - uses: lukka/run-vcpkg@v11
+      - uses: ./.github/actions/setup-vcpkg
         with:
-          runVcpkgInstall: true
-          vcpkgJsonGlob: '**/vcpkg.json'
+          triplet: x64-linux
+          features: 'ai-denoise;regen'
 
-      - name: Configure (tests + AI + regen)
+      - name: Configure
         run: |
           cmake -B build -S . -GNinja \
             -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DWMR_BUILD_TESTS=OFF \
             -DWMR_BUILD_AI_DENOISE=ON \
-            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON \
-            -DWMR_BUILD_TESTS=ON \
+            -DWMR_BUILD_AI_MIGAN=ON \
+            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON -DWMR_REGEN_PORTABLE=ON \
             -DVCPKG_MANIFEST_FEATURES="ai-denoise;regen" \
             -DVCPKG_TARGET_TRIPLET=x64-linux \
-            -DCMAKE_TOOLCHAIN_FILE=${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
+            -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
+
+      - uses: ./.github/actions/verify-portable-isa
 
       - name: Build
         run: cmake --build build --config ${{ env.BUILD_TYPE }}
 
-      - name: Test
-        working-directory: ${{ github.workspace }}
-        run: ctest --test-dir build --output-on-failure
+      - name: AI denoise smoke (CPU path + clean teardown)
+        run: |
+          export VK_ICD_FILENAMES=/nonexistent
+          build/wmr remove test-images/2400x1792-test1-gemini.png --denoise ai -o smoke_out.png
+          test -f smoke_out.png
 
-  release:
-    needs: [build, tests]
+      - name: Package (Linux)
+        run: |
+          mkdir -p dist/wmr-linux-x86_64
+          cp build/wmr dist/wmr-linux-x86_64/wmr
+          chmod +x dist/wmr-linux-x86_64/wmr
+          cp -P build/onnxruntime-linux-x64-*/lib/libonnxruntime.so.1* dist/wmr-linux-x86_64/
+          patchelf --set-rpath '$ORIGIN' dist/wmr-linux-x86_64/wmr
+          cp assets/migan_pipeline_v2.onnx dist/wmr-linux-x86_64/
+          tar -czf dist/wmr-linux-x86_64.tar.gz -C dist wmr-linux-x86_64
+
+      - uses: ./.github/actions/upload-release-asset
+        with:
+          artifact_name: wmr-linux-x86_64
+          file_path: dist/wmr-linux-x86_64.tar.gz
+          release_tag: ${{ needs.prepare.outputs.release_tag }}
+          gh_token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Windows x86_64 MSVC static build: NCNN simplevk + ONNX Runtime MI-GAN +
+  # portable AVX2 CPU regen.
+  windows:
+    needs: [prepare]
+    if: ${{ !github.event.inputs.only_leg || github.event.inputs.only_leg == 'all' || github.event.inputs.only_leg == 'windows' }}
+    runs-on: windows-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: true
+
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows-static
+          features: 'ai-denoise;regen'
+
+      - name: Configure + Build (Windows, MSVC)
+        shell: cmd
+        run: |
+          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+          for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cd /d "${{ github.workspace }}"
+          cmake -B build -S . -GNinja ^
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} ^
+            -DWMR_BUILD_TESTS=OFF ^
+            -DWMR_BUILD_AI_DENOISE=ON ^
+            -DWMR_BUILD_AI_MIGAN=ON ^
+            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON -DWMR_REGEN_PORTABLE=ON ^
+            -DVCPKG_MANIFEST_FEATURES="ai-denoise;regen" ^
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static ^
+            -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
+          cmake --build build --config ${{ env.BUILD_TYPE }}
+
+      - uses: ./.github/actions/verify-portable-isa
+
+      - name: AI denoise smoke (CPU path + clean teardown)
+        shell: bash
+        run: |
+          export VK_ICD_FILENAMES=/nonexistent
+          build/wmr.exe remove test-images/2400x1792-test1-gemini.png --denoise ai -o smoke_out.png
+          test -f smoke_out.png
+
+      - name: Package (Windows)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\wmr-windows-x86_64 | Out-Null
+          Copy-Item build\wmr.exe dist\wmr-windows-x86_64\
+          Copy-Item build\onnxruntime-win-x64-*\lib\onnxruntime.dll dist\wmr-windows-x86_64\
+          Copy-Item build\onnxruntime-win-x64-*\lib\onnxruntime_providers_shared.dll dist\wmr-windows-x86_64\
+          Copy-Item assets\migan_pipeline_v2.onnx dist\wmr-windows-x86_64\
+          Compress-Archive -Path dist\wmr-windows-x86_64 -DestinationPath dist\wmr-windows-x86_64.zip
+
+      - uses: ./.github/actions/upload-release-asset
+        with:
+          artifact_name: wmr-windows-x86_64
+          file_path: dist/wmr-windows-x86_64.zip
+          release_tag: ${{ needs.prepare.outputs.release_tag }}
+          gh_token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Final atomic publish: runs ONLY after tests + all 4 platform legs pass on a
+  # v* tag push. Uploads LICENSE-THIRD-PARTY.md, verifies all 5 expected assets
+  # exist on the draft release, then flips --draft=false without touching any
+  # curated release notes.
+  publish:
+    needs: [prepare, tests, macos-arm64, macos-x86_64, linux, windows]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
-      contents: write   # create release + attach assets (fixes "Resource not accessible by integration")
-
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: List artifacts
-        run: find artifacts -type f | sort
-
-      - name: Create release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            artifacts/wmr-macos-arm64/wmr-macos-arm64.dmg
-            artifacts/wmr-macos-x86_64/wmr-macos-x86_64.dmg
-            artifacts/wmr-linux-x86_64/wmr-linux-x86_64.tar.gz
-            artifacts/wmr-windows-x86_64/wmr-windows-x86_64.zip
-            LICENSE-THIRD-PARTY.md
+      - name: Attach license, verify all 5 assets, and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" LICENSE-THIRD-PARTY.md --repo "${GITHUB_REPOSITORY}" --clobber
+          ASSETS="$(gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+          echo "Attached assets:"
+          printf '%s\n' "$ASSETS"
+          for expected in \
+            wmr-macos-arm64.dmg \
+            wmr-macos-x86_64.dmg \
+            wmr-linux-x86_64.tar.gz \
+            wmr-windows-x86_64.zip \
+            LICENSE-THIRD-PARTY.md; do
+            if ! printf '%s\n' "$ASSETS" | grep -qx "$expected"; then
+              echo "FAIL: expected asset missing from release $TAG: $expected" >&2
+              exit 1
+            fi
+          done
+          gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}" --draft=false

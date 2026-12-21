@@ -1,0 +1,47 @@
+name: Setup vcpkg with binary cache
+description: >
+  Bootstraps vcpkg (without running an extra default-triplet install) and wires
+  a file-backed binary cache persisted via actions/cache@v4 so CMake's single
+  manifest install reuses compiled packages across runs.
+
+inputs:
+  triplet:
+    description: Target vcpkg triplet (e.g. x64-linux, x64-windows-static, arm64-osx, x64-osx)
+    required: true
+  features:
+    description: Manifest features string used in the cache key
+    required: false
+    default: 'ai-denoise;regen'
+
+runs:
+  using: composite
+  steps:
+    - name: Restore/save vcpkg binary cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/vcpkg-bincache
+        key: vcpkg-bincache-v1-${{ runner.os }}-${{ inputs.triplet }}-${{ inputs.features }}-${{ hashFiles('vcpkg.json') }}
+        restore-keys: |
+          vcpkg-bincache-v1-${{ runner.os }}-${{ inputs.triplet }}-${{ inputs.features }}-
+
+    - name: Configure file-backed vcpkg binary cache
+      shell: bash
+      run: |
+        set -euo pipefail
+        CACHE_DIR="${RUNNER_TEMP}/vcpkg-bincache"
+        mkdir -p "$CACHE_DIR"
+        if [ "${RUNNER_OS}" = "Windows" ]; then
+          CACHE_DIR_NATIVE="$(cygpath -w "$CACHE_DIR")"
+        else
+          CACHE_DIR_NATIVE="$CACHE_DIR"
+        fi
+        echo "VCPKG_DEFAULT_BINARY_CACHE=${CACHE_DIR_NATIVE}" >> "$GITHUB_ENV"
+        echo "VCPKG_BINARY_SOURCES=clear;files,${CACHE_DIR_NATIVE},readwrite" >> "$GITHUB_ENV"
+
+    # runVcpkgInstall: false avoids installing the host default triplet (e.g.
+    # dynamic x64-windows or arm64-osx for an x64-osx cross-build) before CMake
+    # invokes vcpkg for the real triplet + features.
+    - uses: lukka/run-vcpkg@v11
+      with:
+        runVcpkgInstall: false
+        vcpkgJsonGlob: '**/vcpkg.json'

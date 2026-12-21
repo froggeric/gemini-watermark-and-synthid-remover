@@ -1,0 +1,43 @@
+name: Import macOS code-signing certificate
+description: >
+  Imports a base64-encoded Developer ID Application .p12 certificate into an
+  ephemeral macOS keychain and prepends it to the user keychain search list.
+
+inputs:
+  certificate:
+    description: Base64-encoded .p12 certificate
+    required: true
+  password:
+    description: Password for the .p12 certificate
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Import Developer ID Application certificate into ephemeral keychain
+      shell: bash
+      env:
+        MACOS_CERTIFICATE: ${{ inputs.certificate }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ inputs.password }}
+      run: |
+        set -euo pipefail
+        KC="wmr-build.keychain-db"
+        PP="$(uuidgen)"
+        echo "::add-mask::$PP"
+        echo "::add-mask::$MACOS_CERTIFICATE_PASSWORD"
+        # macOS base64 decode flag is -D (BSD), NOT --decode (GNU).
+        printf '%s' "$MACOS_CERTIFICATE" | base64 -D > /tmp/cert.p12
+        chmod 600 /tmp/cert.p12
+        security create-keychain -p "$PP" "$KC"
+        security set-keychain-settings -lut 21600 "$KC"
+        security unlock-keychain -p "$PP" "$KC"
+        security import /tmp/cert.p12 -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -t cert -f pkcs12 -k "$KC" \
+            -T /usr/bin/codesign -T /usr/bin/security
+        rm -f /tmp/cert.p12
+        OLD_KCS=()
+        while IFS= read -r line; do
+            [ -n "$line" ] && OLD_KCS+=("${line//\"/}")
+        done < <(security list-keychains -d user)
+        security list-keychains -d user -s "$KC" "${OLD_KCS[@]}"
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PP" "$KC"

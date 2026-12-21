@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check JS, shell scripts, workflow YAML, and embedded GUI assets
+        run: |
+          set -euo pipefail
+          node --check assets/gui/app.js
+          bash -n scripts/*.sh
+          ruby -ryaml -e 'Dir.glob(".github/{workflows,actions/*}/*.yml").each { |f| YAML.load_file(f) }; puts "YAML OK"'
+          python3 scripts/embed_gui_assets.py
+          git diff --exit-code assets/embedded_gui_assets.hpp
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config nasm yasm
+
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux
+          features: 'ai-denoise;regen'
+
+      - name: Configure (tests + AI + regen)
+        run: |
+          cmake -B build -S . -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWMR_BUILD_AI_DENOISE=ON \
+            -DWMR_BUILD_REGEN=ON -DWMR_REGEN_CPU_ONLY=ON -DWMR_REGEN_PORTABLE=ON \
+            -DWMR_BUILD_TESTS=ON \
+            -DVCPKG_MANIFEST_FEATURES="ai-denoise;regen" \
+            -DVCPKG_TARGET_TRIPLET=x64-linux \
+            -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake"
+
+      - uses: ./.github/actions/verify-portable-isa
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

@@ -1,0 +1,29 @@
+name: Verify portable ggml-cpu ISA
+description: >
+  Regression guard for GitHub issues #6, #7, and #8: ensures ggml-cpu was
+  configured with GGML_NATIVE=OFF and without AVX-512 or host-native flags.
+
+inputs:
+  build_dir:
+    description: CMake build directory
+    required: false
+    default: build
+
+runs:
+  using: composite
+  steps:
+    - name: Check CMakeCache.txt and ggml-cpu Ninja rules
+      shell: bash
+      run: |
+        set -euo pipefail
+        CACHE="${{ inputs.build_dir }}/CMakeCache.txt"
+        NINJA="${{ inputs.build_dir }}/build.ninja"
+        grep -q "^GGML_NATIVE:BOOL=OFF$" "$CACHE"
+        grep -q "^GGML_AVX512:BOOL=OFF$" "$CACHE"
+        GGML_FLAGS="$(awk '/^build .*ggml-cpu\.dir/{in_ggml=1; next} /^build /{in_ggml=0} in_ggml && /(FLAGS|DEFINES) =/{print}' "$NINJA")"
+        test -n "$GGML_FLAGS"
+        if printf '%s\n' "$GGML_FLAGS" | grep -qiE "(/arch:AVX512|-mavx512|GGML_AVX512|-march=native|-mcpu=native)"; then
+          echo "FAIL: non-portable SIMD flags found in ggml-cpu build rules:"
+          printf '%s\n' "$GGML_FLAGS" | head -n 5
+          exit 1
+        fi
