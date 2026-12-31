@@ -1,3 +1,4 @@
+
 // Unit tests for the JPEG marker-level provenance strip (wmr::provenance).
 //
 // All fixtures are SYNTHESIZED in code. A real, decodable JPEG is produced with

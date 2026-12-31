@@ -1,3 +1,4 @@
+
 // Unit tests for the provenance public API (wmr::provenance): format sniffing,
 // the byte-scan reporter, dispatch routing, dry-run, the detection/removal
 // PARITY invariant, and the bit-identical-pixels regression.

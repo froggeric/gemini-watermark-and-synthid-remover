@@ -43,8 +43,12 @@ set(LIB_SOURCES
 
 add_executable(wmr_tests ${TEST_SOURCES} ${LIB_SOURCES})
 
+target_compile_definitions(wmr_tests PRIVATE
+    CATCH_CONFIG_NO_CPP17_BYTE
+)
+
 if(MSVC)
-    target_compile_definitions(wmr_tests PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+  target_compile_definitions(wmr_tests PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 
 target_include_directories(wmr_tests PRIVATE
@@ -74,20 +78,20 @@ catch_discover_tests(wmr_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 # target_sources is used because wmr_tests was already created above; mutating
 # the LIB_SOURCES/TEST_SOURCES lists at this point would have no effect.
 if(WMR_BUILD_AI_DENOISE)
-    target_sources(wmr_tests PRIVATE
+  target_sources(wmr_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/src/core/ai_denoise.cpp
         ${CMAKE_SOURCE_DIR}/src/core/ai_denoise_model.cpp
         unit/ai_denoise_test.cpp
     )
 
-    if(TARGET volk::volk)
-        set(WMR_VOLK_TARGET volk::volk)
-    else()
-        set(WMR_VOLK_TARGET volk)
-    endif()
+  if(TARGET volk::volk)
+    set(WMR_VOLK_TARGET volk::volk)
+  else()
+    set(WMR_VOLK_TARGET volk)
+  endif()
 
-    target_link_libraries(wmr_tests PRIVATE ncnn ${WMR_VOLK_TARGET})
-    target_compile_definitions(wmr_tests PRIVATE WMR_AI_DENOISE=1)
+  target_link_libraries(wmr_tests PRIVATE ncnn ${WMR_VOLK_TARGET})
+  target_compile_definitions(wmr_tests PRIVATE WMR_AI_DENOISE=1)
 endif()
 
 # SynthID diffusion-regen (SDXL img2img via stable-diffusion.cpp) — mirrors the main
@@ -95,19 +99,19 @@ endif()
 # already-created wmr_tests target. Backend resolver (Task 2) is the first source;
 # later tasks append their own lines.
 if(WMR_BUILD_REGEN)
-    # Mirror of the main CMakeLists kissfft static lib (regen_restore uses it).
-    add_library(kissfft_tests STATIC
+  # Mirror of the main CMakeLists kissfft static lib (regen_restore uses it).
+  add_library(kissfft_tests STATIC
         ${CMAKE_SOURCE_DIR}/external/kissfft/kiss_fft.c
         ${CMAKE_SOURCE_DIR}/external/kissfft/kiss_fftnd.c
     )
-    target_include_directories(kissfft_tests PUBLIC ${CMAKE_SOURCE_DIR}/external/kissfft)
-    if(MSVC)
-        target_compile_options(kissfft_tests PRIVATE /W1)
-    else()
-        target_compile_options(kissfft_tests PRIVATE -w)
-    endif()
+  target_include_directories(kissfft_tests PUBLIC ${CMAKE_SOURCE_DIR}/external/kissfft)
+  if(MSVC)
+    target_compile_options(kissfft_tests PRIVATE /W1)
+  else()
+    target_compile_options(kissfft_tests PRIVATE -w)
+  endif()
 
-    target_sources(wmr_tests PRIVATE
+  target_sources(wmr_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/src/core/regen_backend.cpp
         ${CMAKE_SOURCE_DIR}/src/core/regen_tiling.cpp
         ${CMAKE_SOURCE_DIR}/src/core/model_downloader.cpp
@@ -120,22 +124,22 @@ if(WMR_BUILD_REGEN)
         unit/regen_dispatch_test.cpp
         unit/regen_restore_test.cpp
     )
-    target_link_libraries(wmr_tests PRIVATE stable-diffusion CURL::libcurl OpenSSL::Crypto kissfft_tests)
-    target_compile_definitions(wmr_tests PRIVATE WMR_BUILD_REGEN=1)
+  target_link_libraries(wmr_tests PRIVATE stable-diffusion CURL::libcurl OpenSSL::Crypto kissfft_tests)
+  target_compile_definitions(wmr_tests PRIVATE WMR_BUILD_REGEN=1)
 endif()
 
 # CoreML SDXL img2img (Euler scheduler + pipeline) — mirrors the main CMakeLists block.
 if(WMR_BUILD_AI_COREML_SD)
-    if(NOT APPLE)
-        message(FATAL_ERROR "WMR_BUILD_AI_COREML_SD is macOS-only (requires Accelerate framework)")
-    endif()
+  if(NOT APPLE)
+    message(FATAL_ERROR "WMR_BUILD_AI_COREML_SD is macOS-only (requires Accelerate framework)")
+  endif()
 
-    find_library(ACCELERATE_LIB Accelerate REQUIRED)
-    find_library(COREML_LIB CoreML REQUIRED)
-    find_library(FOUNDATION_LIB Foundation REQUIRED)
+  find_library(ACCELERATE_LIB Accelerate REQUIRED)
+  find_library(COREML_LIB CoreML REQUIRED)
+  find_library(FOUNDATION_LIB Foundation REQUIRED)
 
-    enable_language(OBJCXX)
-    target_sources(wmr_tests PRIVATE
+  enable_language(OBJCXX)
+  target_sources(wmr_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/src/core/coreml_sd_scheduler.cpp
         ${CMAKE_SOURCE_DIR}/src/core/coreml_sd_pipeline.mm
         ${CMAKE_SOURCE_DIR}/src/core/coreml_sd_model_fetch.cpp
@@ -146,13 +150,13 @@ if(WMR_BUILD_AI_COREML_SD)
         unit/coreml_sd_model_cache_test.cpp
         unit/coreml_cache_test.cpp
     )
-    target_link_libraries(wmr_tests PRIVATE ${ACCELERATE_LIB} ${COREML_LIB} ${FOUNDATION_LIB})
-    # regenerator.cpp (compiled by the WMR_BUILD_REGEN mirror block above)
-    # references APP_VERSION inside its CoreML branch. Define it here so the
-    # combination WMR_BUILD_REGEN=ON + WMR_BUILD_AI_COREML_SD=ON compiles. The
-    # WMR_UPDATE_CHECK mirror block also defines APP_VERSION="0.0.0"; identical
-    # redefinition is a no-op for the compiler.
-    target_compile_definitions(wmr_tests PRIVATE WMR_BUILD_AI_COREML_SD=1 APP_VERSION="0.0.0")
+  target_link_libraries(wmr_tests PRIVATE ${ACCELERATE_LIB} ${COREML_LIB} ${FOUNDATION_LIB})
+  # regenerator.cpp (compiled by the WMR_BUILD_REGEN mirror block above)
+  # references APP_VERSION inside its CoreML branch. Define it here so the
+  # combination WMR_BUILD_REGEN=ON + WMR_BUILD_AI_COREML_SD=ON compiles. The
+  # WMR_UPDATE_CHECK mirror block also defines APP_VERSION="0.0.0"; identical
+  # redefinition is a no-op for the compiler.
+  target_compile_definitions(wmr_tests PRIVATE WMR_BUILD_AI_COREML_SD=1 APP_VERSION="0.0.0")
 endif()
 
 # Update check (notify-only): mirrors the main CMakeLists block.
@@ -161,24 +165,24 @@ endif()
 # block, also needs it). Listing it here would be a duplicate-source error when
 # WMR_BUILD_REGEN is ON too.
 if(WMR_UPDATE_CHECK)
-    target_sources(wmr_tests PRIVATE
+  target_sources(wmr_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/src/core/update_check.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/update_check_test.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/update_check_smoke_test.cpp)
-    target_link_libraries(wmr_tests PRIVATE CURL::libcurl)
-    target_compile_definitions(wmr_tests PRIVATE WMR_UPDATE_CHECK=1 APP_VERSION="0.0.0")
+  target_link_libraries(wmr_tests PRIVATE CURL::libcurl)
+  target_compile_definitions(wmr_tests PRIVATE WMR_UPDATE_CHECK=1 APP_VERSION="0.0.0")
 endif()
 
 # Embedded local web UI — mirrors the main CMakeLists block. GUI TUs link into
 # the test exe WITHOUT cli_app.cpp/FFmpeg (src/gui must include only engine +
 # vendored headers; the still-image-only GUI needs no FFmpeg).
 if(WMR_BUILD_GUI)
-    target_include_directories(wmr_tests PRIVATE
+  target_include_directories(wmr_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/external/httplib
         ${CMAKE_SOURCE_DIR}/external/json
     )
-    target_compile_definitions(wmr_tests PRIVATE WMR_BUILD_GUI=1 APP_VERSION="0.0.0")
-    target_sources(wmr_tests PRIVATE
+  target_compile_definitions(wmr_tests PRIVATE WMR_BUILD_GUI=1 APP_VERSION="0.0.0")
+  target_sources(wmr_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/src/gui/gui_build.cpp
         ${CMAKE_SOURCE_DIR}/src/gui/security.cpp
         ${CMAKE_SOURCE_DIR}/src/gui/http_server.cpp
@@ -197,10 +201,10 @@ if(WMR_BUILD_GUI)
         unit/gui_assets_test.cpp
         integration/gui_server_test.cpp
     )
-    if(WIN32)
-        # shell32 for browser.cpp (no auto-link pragma); ws2_32 is NOT needed:
-        # the vendored httplib.h carries `#pragma comment(lib, "ws2_32.lib")`
-        # under MSVC and the Windows build is MSVC-only.
-        target_link_libraries(wmr_tests PRIVATE shell32 bcrypt)
-    endif()
+  if(WIN32)
+    # shell32 for browser.cpp (no auto-link pragma); ws2_32 is NOT needed:
+    # the vendored httplib.h carries `#pragma comment(lib, "ws2_32.lib")`
+    # under MSVC and the Windows build is MSVC-only.
+    target_link_libraries(wmr_tests PRIVATE shell32 bcrypt)
+  endif()
 endif()
